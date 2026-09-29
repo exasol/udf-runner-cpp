@@ -41,7 +41,7 @@ jobs:
       matrix:
         target: ${{ fromJSON(needs.discover_mull_targets.outputs.mull_matrix).target }}
         bazel: ["8.8.0", "9.2.0"]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       USE_BAZEL_VERSION: ${{ matrix.bazel }}
     steps:
