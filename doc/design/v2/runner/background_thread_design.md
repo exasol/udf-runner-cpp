@@ -66,6 +66,12 @@ item; if it happens after the check, the waitable queue's eventfd wakes the sche
 then drains the queue until empty. `EAGAIN` while draining eventfd means there are no more notification counts to read;
 it is not a queue error.
 
+The scheduler refreshes its epoll registrations from the loop's latest descriptor snapshot before waiting. Each
+registration carries the descriptor's token; readiness events return those tokens to the loop for dispatch. The
+scheduler computes its wait timeout from the loop's next deadline, then dispatches returned readiness events or a
+timer wakeup to the loop. A timer wakeup has no readiness events and lets the loop process expired transport
+deadlines. The scheduler owns waiting and registration refresh, while the loop owns socket and queue behavior.
+
 The loop handles socket readiness using non-blocking operations. It treats `EINTR` as retryable and `EAGAIN` or
 `EWOULDBLOCK` as a return to readiness waiting. It reads arbitrary fragments into the decoder, publishes complete
 verified messages in order, and retains incomplete bytes. It serializes outbound logical messages into frames and
@@ -124,7 +130,7 @@ terminal entry if it encounters one while draining, and never exposes that entry
 the existing wait-then-drain interface without an inbound notification fd. The non-circular queue grows as needed;
 only its consumer blocks when it is empty.
 
-The conceptual interface is:
+The conceptual Context-facing interface is:
 
 ```cpp
 class BackgroundThreadInterface {
@@ -139,23 +145,76 @@ public:
 };
 
 class BackgroundThreadImpl final : public BackgroundThreadInterface {
-    std::unique_ptr<EventLoop> event_loop;
+    std::unique_ptr<EventLoopInterface> event_loop;
     std::unique_ptr<Thread> thread;
 };
 ```
 
-`EventLoop` implements the same interface in the conceptual design and owns the queues. In the initial dedicated-thread
-configuration, `BackgroundThreadImpl` implements the interface by delegating to its loop. In a pool configuration,
-Context can use the loop directly while the scheduler holds the same loop for readiness dispatch. The sketch omits
-construction dependencies and the scheduler's epoll registrations. Enqueue operations are non-blocking; success
-transfers ownership to the outbound queue and failure leaves the caller's messages unchanged. Dequeue transfers all
-currently available verified messages to Context. `wait_until()` reports inbound availability, shutdown, deadline
-expiry, or the latched terminal error. The shutdown deadline parameter makes the Context-owned bounded policy explicit.
+`EventLoopInterface` extends `BackgroundThreadInterface` and owns the descriptor and readiness contract. Its snapshot
+uses `EpollInterest` for requested readable and writable events; dispatch receives `EpollReadyEvent` values that
+preserve readiness flags and tokens from `LinuxEpoll`. The loop also exposes its next transport deadline. The loop
+continues to own socket processing and both queues. Schedulers only refresh registrations, wait, and dispatch readiness
+or timer wakeups.
 
-The concrete `BackgroundThreadImpl` owns thread startup and join. `ContextManager` is responsible for calling its
-startup operation after setup; `ContextImpl` requests shutdown through the interface and never sees the thread or its
-native handle. Tests inject a `BackgroundThreadInterface` mock at the Context boundary and can separately test
-`EventLoop` readiness handling without starting a native thread.
+The event-loop and dedicated-thread sketches are:
+
+```cpp
+struct WaitableDescriptor {
+    int file_descriptor; // borrowed from EventLoopInterface
+    EpollInterest interest;
+    std::uint64_t token;
+};
+
+class EventLoopInterface : public BackgroundThreadInterface {
+public:
+    virtual std::vector<WaitableDescriptor> descriptor_snapshot() const = 0;
+    virtual void dispatch_ready_events(std::span<const EpollReadyEvent> events) = 0;
+    virtual std::optional<std::chrono::steady_clock::time_point> next_deadline() const = 0;
+};
+
+class BackgroundThreadImpl final : public BackgroundThreadInterface {
+public:
+    BackgroundThreadImpl(std::unique_ptr<EventLoopInterface> event_loop,
+                         std::unique_ptr<LinuxEpoll> epoll,
+                         ThreadFactory& thread_factory);
+
+    void start(); // called after the loop and its queue endpoints are ready
+
+    // Context-facing operations delegate to event_loop.
+    BackgroundThreadResult wait_until(
+        std::optional<std::chrono::steady_clock::time_point> deadline) override;
+    bool enqueue_outbound_messages(OutboundBatch& messages) override;
+    bool enqueue_outbound_message(OutboundMessage& message) override;
+    InboundBatch dequeue_inbound_messages() override;
+    void request_shutdown(std::chrono::steady_clock::time_point deadline) noexcept override;
+
+private:
+    void run_scheduler();
+
+    std::unique_ptr<EventLoopInterface> event_loop;
+    std::unique_ptr<LinuxEpoll> epoll;
+    std::vector<std::unique_ptr<EpollRegistration>> registrations;
+    std::unique_ptr<Thread> thread;
+};
+```
+
+`BackgroundThreadImpl` creates its `Thread` through `ThreadFactory` without starting it. `start()` starts the task only
+after setup; `ContextManager` invokes it after the loop and queue endpoints are fully initialized. The task refreshes
+`registrations` from `descriptor_snapshot()`, waits in `LinuxEpoll` until readiness or `next_deadline()`, and passes
+readiness events to `dispatch_ready_events()`. On a timer wakeup it dispatches an empty event span so the loop can
+process deadlines. The wrapper delegates every Context-facing operation, including
+`request_shutdown(deadline)`, to the loop. It joins the thread before releasing the loop or its registrations.
+
+The event loop can be scheduled directly by a thread pool through `EventLoopInterface`; the pool scheduler uses the
+same snapshot, readiness, and deadline contract without a `BackgroundThreadImpl` wrapper. Enqueue operations are
+non-blocking; success transfers ownership to the outbound queue and failure leaves the caller's messages unchanged.
+Dequeue transfers all currently available verified messages to Context. `wait_until()` reports inbound availability,
+shutdown, deadline expiry, or the latched terminal error. The shutdown deadline parameter makes the Context-owned
+bounded policy explicit.
+
+`ContextImpl` requests shutdown through the interface and never sees the thread or its native handle. Tests inject a
+`BackgroundThreadInterface` mock at the Context boundary and can separately test `EventLoopInterface` readiness
+handling without starting a native thread.
 
 ## Interaction
 
