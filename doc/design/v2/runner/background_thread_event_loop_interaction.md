@@ -130,4 +130,3 @@ void BackgroundThreadImpl::run_scheduler()
     }
 }
 ```
-
