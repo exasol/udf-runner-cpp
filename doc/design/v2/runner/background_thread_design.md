@@ -221,3 +221,6 @@ handling without starting a native thread.
 ![Background-thread message interaction](background_thread_interaction.svg)
 
 The [Mermaid source](background_thread_interaction.mmd) is the source of truth for this interaction diagram.
+
+For the call-by-call sequence between `BackgroundThreadImpl` and `EventLoop`, see
+[BackgroundThreadImpl and EventLoop Interaction](background_thread_event_loop_interaction.md).
