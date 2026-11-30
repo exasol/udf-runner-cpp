@@ -2,10 +2,12 @@
 
 ## Purpose and queue boundaries
 
-This design describes how context-side batch admission and background-side peer credit accounting fit together. There are two distinct queues involved:
+This design describes how context-side batch admission and background-side peer credit accounting fit together. Two distinct queues are involved:
 
-1. The **cross-thread outbound queue** carries logical messages, including an unsplit record batch, its serialized size in bytes, and the amount of context budget consumed, from the worker/context thread to the background I/O thread. It preserves FIFO order and transfers ownership. It does not own peer credit, debt, or slicing.
-2. The **background per-call send queue** owns peer-granted credit, pending batches, debt reconciliation, and row-aligned slicing into wire frames. It is accessed by the background event-loop thread.
+1. The **cross-thread outbound queue** carries each record batch, its serialized buffer size, and the context budget charged for it from the worker/context thread to the background I/O thread. It preserves FIFO order and transfers ownership. It does not own peer credit or debt.
+2. The **background per-call send queue** owns peer-granted credit, pending batches, and batch-level debt reconciliation. It is accessed by the background event-loop thread.
+
+The context passes each record batch to the background queue as received and computes its serialized buffer size by summing the buffers referenced by its columns. The queue uses that size for budget accounting and returns a batch when it is ready to send. This PR does not split batches into rows or frames.
 
 **Budget and batch flow across the queues:**
 
@@ -20,35 +22,32 @@ sequenceDiagram
     B->>S: add peer credit
     S->>B: credit remaining after debt
     B-->>C: publish admission budget
-    C->>X: logical batch + size bytes + budget consumed
+    C->>C: sum column buffer sizes
+    C->>X: batch + size + budget consumed
     X->>B: dequeue outbound message
     B->>S: enqueue batch + size + reported consumption
-    S->>B: zero or more row-aligned slices
-    B->>P: frames
+    S->>B: batch when ready
+    B->>P: batch payload
 ```
 
 ## Accounting model
 
-The context measures the logical batch size in bytes and consumes that size from its accumulated admission budget. If the batch is larger than the budget, it consumes the remaining budget and sets its budget to zero. It sends both the measured batch size and the amount consumed with the batch through the cross-thread outbound queue. The background send queue uses this metadata to calculate any excess batch bytes as debt; it does not size the batch again. New peer credit pays debt first, and the send queue returns only the surplus to the context. The context accumulates returned budget for later sends.
+The context measures the batch size in bytes and consumes that size from its accumulated admission budget. If the batch is larger than the budget, it consumes the remaining budget and sets its budget to zero. It sends the measured batch size and amount consumed with the batch through the cross-thread outbound queue. The background send queue uses this metadata to calculate excess batch bytes as debt; it does not size the batch again. New peer credit pays debt first, and the send queue returns only the surplus to the context. The context accumulates returned budget for later sends.
 
-Let `A` be the context's budget immediately before sending, `C` the amount it reports consumed, and `B` the serialized batch size in bytes that it reports. The context reports `C = min(A, B)` and retains `A - C` as its budget.
+Let `A` be the context's budget immediately before sending, `C` the amount it reports consumed, and `B` the serialized buffer size it reports. The context reports `C = min(A, B)` and retains `A - C` as its budget.
 
-The send queue records `max(0, B - C)` as batch-level debt. Any budget returned by the send queue is accumulated by the context for later sends.
+The send queue records `max(0, B - C)` as batch-level debt. Peer credit pays queued debt in FIFO order. The queue makes a later batch available when its debt reaches zero; it does not emit a partial batch while debt remains. Any credit left after paying debt becomes context admission budget.
 
-Slicing uses the send queue's reconciled credit and row sizes. If an indivisible row crosses the available credit while selecting a slice, the queue includes that row and clamps available credit to zero; this row-boundary overshoot is discarded and does not add to batch-level debt.
-
-The first logical batch in a direction retains the protocol's existing no-credit exception and does not create debt. Empty batches consume no byte credit.
+The first logical batch in a direction retains the protocol's existing no-credit exception and does not create debt. Empty batches have a zero buffer size and consume no byte credit.
 
 ## Worked example
 
-Assume the context has 100 bytes of budget and sends a 130-byte batch. It consumes the 100 bytes available and reports 100 consumed, leaving its budget at zero. The send queue records 30 bytes of debt. Later peer credit of 70 bytes pays that debt first, leaving 40 bytes for the context.
+Assume the context has 100 bytes of budget and sends a 130-byte batch. It consumes the 100 bytes available and reports 100 consumed, leaving its budget at zero. The send queue records 30 bytes of debt and keeps the batch pending. Later peer credit of 70 bytes pays that debt first, making the batch ready and leaving 40 bytes for the context.
 
 | Event | Allowance / peer credit | Batch bytes | Reported consumed | Debt after event | Credit returned to context |
 |---|---:|---:|---:|---:|---:|
 | Context submits batch | 100 | 130 | 100 consumed | 30 | 0 |
 | Peer grants more credit | 70 | — | — | 0 | 40 |
-
-This example's 30-byte debt comes from the complete logical batch exceeding the context's consumed budget. A separate row-boundary overshoot during slicing would be clamped to zero and discarded; it would not increase the debt shown here.
 
 **Context budget state machine:**
 
@@ -73,3 +72,30 @@ stateDiagram-v2
     Ready --> Ready: reconcile batch / return unused credit
 ```
 
+## Queue interface sketch
+
+The send queue receives the measured size from the context, retains batches, and returns each batch after its debt is paid. Frame sizing and row-aligned slicing are not part of this interface.
+
+```cpp
+struct RecordBatchSendQueueEntry
+{
+    std::shared_ptr<const arrow::RecordBatch> record_batch;
+    std::uint64_t buffer_bytes{};
+    bool is_end_of_group{};
+};
+
+class RecordBatchSendQueueInterface
+{
+public:
+    virtual arrow::Status enqueue_batch(
+        const std::shared_ptr<const arrow::RecordBatch>& record_batch,
+        std::uint64_t serialized_buffer_bytes,
+        std::uint64_t consumed_budget_bytes,
+        bool is_end_of_group) = 0;
+
+    virtual std::uint32_t add_send_budget(std::uint32_t budget_bytes) noexcept = 0;
+    virtual std::optional<RecordBatchSendQueueEntry> dequeue_batch() = 0;
+    virtual bool empty() const noexcept = 0;
+    virtual std::uint64_t available_budget() const noexcept = 0;
+};
+```
