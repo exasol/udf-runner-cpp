@@ -20,7 +20,7 @@ sequenceDiagram
         B->>E: descriptor_snapshot()
         B->>P: register socket and outbound eventfd interests
         Note over B,P: Read readiness is registered for eventfd and socket. Socket write readiness is enabled only while bytes are pending. Errors and hangups are also reported.
-        B->>E: next_deadline()
+        B->>E: get_next_deadline()
         B->>P: wait(timeout) for socket or eventfd readiness
         alt readiness returned
             P-->>B: readiness events with tokens

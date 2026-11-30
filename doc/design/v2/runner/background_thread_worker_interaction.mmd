@@ -12,28 +12,37 @@ sequenceDiagram
     B-->>CM: thread started
     CM->>C: create ContextImpl(background_thread = B)
 
-    W->>C: enqueue outbound messages
-    C->>B: enqueue outbound messages
-    B->>E: delegate enqueue
-    E->>O: enqueue messages and signal eventfd
+    rect rgb(235, 245, 255)
+        Note over W,O: 1. Send
+        W->>C: enqueue outbound messages
+        C->>B: enqueue outbound messages
+        B->>E: delegate enqueue
+        E->>O: enqueue messages and signal eventfd
+    end
 
-    W->>C: wait_until(deadline)
-    C->>B: wait_until(deadline)
-    B->>E: delegate wait
-    E->>I: wait for inbound entry
-    Note over E,I: A verified message or terminal result arrives from the background thread.
-    I-->>E: inbound entry available
-    E-->>B: InboundAvailable or ShutdownRequested
-    B-->>C: background wait returns
-    C->>B: dequeue_inbound_messages()
-    B->>E: delegate dequeue
-    E->>I: drain and transfer available entries
-    C-->>W: wait_until() returns after dispatch
+    rect rgb(235, 250, 235)
+        Note over W,I: 2. Receive
+        W->>C: wait_until(deadline)
+        C->>B: wait_until(deadline)
+        B->>E: delegate wait
+        E->>I: wait for inbound entry
+        Note over E,I: A verified message or terminal result arrives from the background thread.
+        I-->>E: inbound entry available
+        E-->>B: InboundAvailable or ShutdownRequested
+        B-->>C: background wait returns
+        C->>B: dequeue_inbound_messages()
+        B->>E: delegate dequeue
+        E->>I: drain and transfer available entries
+        C-->>W: wait_until() returns after dispatch
+    end
 
-    W->>C: request connection close
-    C->>B: enqueue_outbound_message(CloseConnection)
-    B->>E: delegate outbound enqueue
-    E->>O: enqueue CloseConnection and signal eventfd
-    C->>B: request_shutdown(deadline)
-    B->>E: delegate shutdown deadline
-    E->>E: begin bounded close exchange
+    rect rgb(255, 245, 230)
+        Note over W,O: 3. Close
+        W->>C: request connection close
+        C->>B: enqueue_outbound_message(CloseConnection)
+        B->>E: delegate outbound enqueue
+        E->>O: enqueue CloseConnection and signal eventfd
+        C->>B: request_shutdown(deadline)
+        B->>E: delegate shutdown deadline
+        E->>E: begin bounded close exchange
+    end

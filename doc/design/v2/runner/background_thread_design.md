@@ -169,7 +169,7 @@ class EventLoopInterface : public BackgroundThreadInterface {
 public:
     virtual std::vector<WaitableDescriptor> descriptor_snapshot() const = 0;
     virtual void dispatch_ready_events(std::span<const EpollReadyEvent> events) = 0;
-    virtual std::optional<std::chrono::steady_clock::time_point> next_deadline() const = 0;
+    virtual std::optional<std::chrono::steady_clock::time_point> get_next_deadline() const = 0;
 };
 
 class BackgroundThreadImpl final : public BackgroundThreadInterface {
@@ -200,7 +200,7 @@ private:
 
 `BackgroundThreadImpl` creates its `Thread` through `ThreadFactory` without starting it. `start()` starts the task only
 after setup; `ContextManager` invokes it after the loop and queue endpoints are fully initialized. The task refreshes
-`registrations` from `descriptor_snapshot()`, waits in `LinuxEpoll` until readiness or `next_deadline()`, and passes
+`registrations` from `descriptor_snapshot()`, waits in `LinuxEpoll` until readiness or `get_next_deadline()`, and passes
 readiness events to `dispatch_ready_events()`. On a timer wakeup it dispatches an empty event span so the loop can
 process deadlines. The wrapper delegates every Context-facing operation, including
 `request_shutdown(deadline)`, to the loop. It joins the thread before releasing the loop or its registrations.

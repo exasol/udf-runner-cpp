@@ -56,7 +56,7 @@ Each scheduler cycle follows this order:
 1. Read `EventLoop::descriptor_snapshot()` and reconcile its descriptors with the owned epoll registrations. A new
    descriptor gets a registration; changed readiness interests or tokens update the registration; a removed
    descriptor loses its registration.
-2. Read `EventLoop::next_deadline()` and convert it to the relative wait timeout expected by `LinuxEpoll::wait()`.
+2. Read `EventLoop::get_next_deadline()` and convert it to the relative wait timeout expected by `LinuxEpoll::wait()`.
    No deadline means an indefinite readiness wait.
 3. Wait for readiness or timeout. A finite timeout with no returned events is a timer wakeup.
 4. Call `EventLoop::dispatch_ready_events()` with the returned events. On a timer wakeup, pass an empty event span so
@@ -124,7 +124,7 @@ void BackgroundThreadImpl::run_scheduler()
 {
     while (scheduler_lifecycle_active) {
         refresh_registrations(event_loop->descriptor_snapshot());
-        const auto timeout = timeout_until(event_loop->next_deadline());
+        const auto timeout = timeout_until(event_loop->get_next_deadline());
 
         std::vector<EpollReadyEvent> events(maximum_events);
         epoll->wait(events, timeout);
