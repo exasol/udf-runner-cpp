@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <tuple>
 #include <vector>
 
 namespace exasol::udf::v2::internal
@@ -51,14 +52,8 @@ namespace
                                    row_buffer_bytes, is_end_of_group);
     }
 
-    struct LargeBatchBudgetScenario
-    {
-        const char* name;
-        std::uint32_t budget_bytes;
-        std::uint64_t frame_target_bytes;
-        std::vector<std::uint64_t> expected_first_slice_bytes;
-        bool should_empty_after_first_grant;
-    };
+    using LargeBatchBudgetScenario =
+        std::tuple<const char*, std::uint32_t, std::uint64_t, std::vector<std::uint64_t>, bool>;
 
     class LargeBatchBudgetTest : public testing::TestWithParam<LargeBatchBudgetScenario>
     {
@@ -241,8 +236,9 @@ TEST(RecordBatchSendQueueTest, RejectsBudgetConsumptionNotPreviouslyGranted)
 
 TEST_P(LargeBatchBudgetTest, DrainsLargeBatchAcrossBudgetGrantsWithoutLosingRows)
 {
-    const auto& scenario = GetParam();
-    auto queue           = make_queue();
+    const auto& [scenario_name, budget_bytes, frame_target_bytes, expected_first_slice_bytes,
+                 should_empty_after_first_grant] = GetParam();
+    auto queue                                   = make_queue();
 
     auto initial_batch_result = make_record_batch(1);
     ASSERT_TRUE(initial_batch_result.ok()) << initial_batch_result.status();
@@ -274,16 +270,16 @@ TEST_P(LargeBatchBudgetTest, DrainsLargeBatchAcrossBudgetGrantsWithoutLosingRows
         }
     };
 
-    static_cast<void>(queue->add_send_budget(scenario.budget_bytes));
-    drain_available_slices(scenario.frame_target_bytes);
-    ASSERT_EQ(observed_slice_bytes, scenario.expected_first_slice_bytes);
-    EXPECT_EQ(queue->empty(), scenario.should_empty_after_first_grant);
+    static_cast<void>(queue->add_send_budget(budget_bytes));
+    drain_available_slices(frame_target_bytes);
+    ASSERT_EQ(observed_slice_bytes, expected_first_slice_bytes);
+    EXPECT_EQ(queue->empty(), should_empty_after_first_grant) << scenario_name;
 
     if (!queue->empty())
     {
         static_cast<void>(queue->add_send_budget(40));
         static_cast<void>(queue->add_send_budget(40));
-        drain_available_slices(scenario.frame_target_bytes);
+        drain_available_slices(frame_target_bytes);
     }
 
     ASSERT_TRUE(queue->empty());
@@ -310,6 +306,8 @@ INSTANTIATE_TEST_SUITE_P(
                     LargeBatchBudgetScenario{"frame_limit_plus_crossing_row", 17, 16, {24}, false},
                     LargeBatchBudgetScenario{
                         "credit_spans_multiple_frames", 80, 24, {32, 32, 16}, true}),
-    [](const testing::TestParamInfo<LargeBatchBudgetScenario>& info) { return info.param.name; });
+    [](const testing::TestParamInfo<LargeBatchBudgetScenario>& info) {
+        return std::get<0>(info.param);
+    });
 
 } // namespace exasol::udf::v2::internal
