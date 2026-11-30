@@ -85,6 +85,10 @@ the [background-thread design](background_thread_design.md#context-facing-interf
 | Dequeue inbound messages | Remove currently available queue entries | Transfer verified messages to Context; latch terminal entries internally |
 | Request shutdown | Begin transport shutdown using Context's absolute deadline | The loop completes the close exchange or expires the deadline |
 
+For worker-initiated close, Context first enqueues `CloseConnection` through the normal outbound message path, then calls
+`request_shutdown(deadline)` to bound the close exchange. The shutdown request supplies the deadline; it does not
+enqueue another protocol message.
+
 The wrapper stages an inbound message when `wait_until()` observes it, so the following dequeue returns that message
 before draining further available entries. Terminal results wake the same inbound wait and never become protocol
 messages. See the authoritative [Context-facing contract](background_thread_design.md#context-facing-interface) for

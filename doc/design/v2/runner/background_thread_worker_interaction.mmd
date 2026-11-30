@@ -31,6 +31,9 @@ sequenceDiagram
     C-->>W: wait_until() returns after dispatch
 
     W->>C: request connection close
+    C->>B: enqueue_outbound_message(CloseConnection)
+    B->>E: delegate outbound enqueue
+    E->>O: enqueue CloseConnection and signal eventfd
     C->>B: request_shutdown(deadline)
-    B->>E: delegate shutdown request
-    E->>O: enqueue CloseConnection and notify scheduler
+    B->>E: delegate shutdown deadline
+    E->>E: begin bounded close exchange
