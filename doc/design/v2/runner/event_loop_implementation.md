@@ -111,6 +111,25 @@ admission-accounting value; it is not a test for whether its next slice is senda
 [data-stream rules](../protocol/low_level/data_stream.md#send-budget-and-resetrow_id) govern credit and the first
 batch; [stream management](stream_management.md) governs call identity.
 
+### Pending control ownership
+
+`CallOutboundState::pending_controls` is the owning FIFO for a call's unsent control fields. Admission moves fields
+from the accepted builder into entries in this FIFO; it does not put them in `RecordBatchSendQueueInterface` or
+`SendReadyCallQueue`. Each entry retains its admission order, whether it is independently sendable or must accompany
+a particular batch slice, and the identity of that batch when applicable. A close-bearing composite builder can
+produce an opening/schema entry for its first slice and a terminal entry for its final slice. A control-only
+`CloseCall` remains in the FIFO until all earlier batch markers are finished.
+
+The send queue owns the actual record batches. A small FIFO of batch markers beside it records each logical batch's
+admission order and remaining row count. When `dequeue_slice()` returns a slice, the selector updates the front
+marker; this identifies the first and final slice, including a zero-row batch, without copying or retaining a second
+batch. The selector moves an eligible control entry into `SelectedOutbound` only when it selects the corresponding
+frame. The selected entry then remains owned by the encoder or `ActiveTransmission` until the frame completes or the
+connection aborts.
+
+Stream-0 control builders have their own selector-owned FIFO. `SendReadyCallQueue` stores call IDs with membership
+bookkeeping to avoid duplicates; it never owns a control message or a batch.
+
 ### Selection and ordering
 
 Stream 0 is a FIFO with priority over ready call streams. Each call preserves FIFO order among its control fields and
@@ -165,9 +184,24 @@ stream 0 before consulting `SendReadyCallQueue`.
 
 The following sketch names the internal operations and ownership. `ControlPart` and `Status` stand for the concrete
 builder-fragment and error types chosen during implementation; `RecordBatchSlice` follows the revised wrapper-based
-contract assumed for PR #130.
+contract assumed for PR #130. `PendingBatchMarker` stores only ordering and row-progress metadata.
 
 ```cpp
+enum class ControlPlacement { Independent, BeforeFirstSlice, WithFinalSlice, AfterPriorBatches };
+
+struct PendingControl {
+    ControlPart fields;
+    std::uint64_t admission_order;
+    std::optional<std::uint64_t> batch_order;
+    ControlPlacement placement;
+};
+
+struct PendingBatchMarker {
+    std::uint64_t admission_order;
+    std::int64_t rows_remaining;
+    bool first_slice_pending = true;
+};
+
 struct SelectedOutbound {
     std::uint64_t stream_id;
     std::optional<ControlPart> control;
@@ -184,9 +218,13 @@ public:
 private:
     struct CallOutboundState {
         std::unique_ptr<RecordBatchSendQueueInterface> send_queue;
-        // Outbound schema, ordered control fields, and close state.
+        std::deque<PendingControl> pending_controls;
+        std::deque<PendingBatchMarker> pending_batches;
+        // Outbound schema and close state.
     };
-    // Stream-0 FIFO, call states, and SendReadyCallQueue.
+    std::deque<std::unique_ptr<interface::ControlMessageBuilder>> stream_zero_controls_;
+    SendReadyCallQueue ready_calls_; // call IDs and membership bookkeeping only
+    // CallOutboundState map keyed by stream ID.
 };
 ```
 
