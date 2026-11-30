@@ -1,7 +1,11 @@
 flowchart LR
     C[Context] --> O[Outbound SPSC queue]
-    O --> S[OutboundMessageSelector]
-    S --> E[WireMessageEncoder]
+    O --> L[EventLoop]
+    L --> S[OutboundMessageSelector]
+    S --> A[CallOutboundStateInterface]
+    A --> S
+    S --> L
+    L --> E[WireMessageEncoder]
     E --> T[ActiveTransmission]
     T --> X[Socket]
     X --> R[IncrementalReceiver]
@@ -10,4 +14,4 @@ flowchart LR
     R -- complete buffers --> D
     D --> I[Inbound SPSC queue]
     I --> C
-    D -- verified peer credit via EventLoop --> S
+    D -- verified peer credit --> L

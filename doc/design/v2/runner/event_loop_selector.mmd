@@ -1,12 +1,14 @@
 flowchart LR
     O[Outbound SPSC queue] -->|1. accepted builder| L[EventLoop]
-    L -->|2. admit / 6. add_peer_credit / 10. next| S[OutboundMessageSelector]
-    S -->|3. enqueue_batch / 7. add_send_budget / 13. dequeue_slice| Q[RecordBatchSendQueueInterface per call]
-    S -->|4. mark_ready / 11. pop_ready_call| R[SendReadyCallQueue]
-    P[Verified peer credit] -->|5. optional grant| L
-    Q -->|8. allowance / 14. slice or blocked| S
-    S -->|9. allowance / 15. selected message| L
-    R -->|12. call ID| S
-    L -->|16. encode selection| E[WireMessageEncoder]
-    E -->|17. encoded transmission| L
-    L -->|18. own and write| T[ActiveTransmission]
+    L -->|2. admit / 7. add_peer_credit / 13. next| S[OutboundMessageSelector]
+    S -->|3. admit / 8. add_peer_credit / 16. has_candidate / 18. next_message| A[CallOutboundStateInterface]
+    A -->|4. enqueue_batch / 9. add_send_budget / 19. dequeue_slice| Q[RecordBatchSendQueueInterface per call]
+    S -->|5. mark_ready / 14. pop_ready_call| R[SendReadyCallQueue]
+    P[Verified peer credit] -->|6. optional grant| L
+    Q -->|10. allowance / 20. slice or blocked| A
+    A -->|11. allowance / 17. candidate / 21. selected message| S
+    S -->|12. allowance / 22. selected message| L
+    R -->|15. call ID| S
+    L -->|23. encode selection| E[WireMessageEncoder]
+    E -->|24. encoded transmission| L
+    L -->|25. own and write| T[ActiveTransmission]
