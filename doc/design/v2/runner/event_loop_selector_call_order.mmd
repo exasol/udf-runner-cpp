@@ -1,0 +1,33 @@
+sequenceDiagram
+    participant L as EventLoop
+    participant S as OutboundMessageSelector
+    participant Q as RecordBatchSendQueueInterface
+    participant R as SendReadyCallQueue
+    participant E as WireMessageEncoder
+    participant T as ActiveTransmission
+    L->>S: admit(outbound message)
+    opt message has a batch
+        S->>Q: enqueue_batch(wrapper, bytes, consumed)
+    end
+    S->>R: mark_ready(call_id)
+    opt verified peer credit arrives
+        L->>S: add_peer_credit(call_id, grant)
+        S->>Q: add_send_budget(grant)
+        Q-->>S: context allowance
+        S-->>L: context allowance
+    end
+    Note over L,T: Prior ActiveTransmission is complete
+    L->>S: next(max_frame_buffer_bytes)
+    Note over S,R: Check stream 0 before the ready-call FIFO
+    S->>R: pop_ready_call()
+    R-->>S: call_id
+    S->>Q: dequeue_slice(max_frame_buffer_bytes)
+    Q-->>S: row-aligned slice or blocked
+    S-->>L: SelectedOutbound or none
+    opt selection returned
+        L->>E: encode(SelectedOutbound)
+        E-->>L: encoded transmission
+        L->>T: own and continue_write(socket)
+        T-->>L: pending or complete
+    end
+    Note over L,T: Select again only after the active write completes
