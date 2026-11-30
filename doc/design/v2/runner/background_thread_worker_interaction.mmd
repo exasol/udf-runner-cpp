@@ -1,0 +1,36 @@
+sequenceDiagram
+    participant CM as ContextManager
+    participant B as BackgroundThreadImpl
+    participant W as Worker
+    participant C as Context
+    participant E as EventLoop
+    participant O as Outbound Queue / eventfd
+    participant I as Inbound Queue
+
+    CM->>B: construct with EventLoop and LinuxEpoll
+    CM->>B: start after loop and queue setup
+    B-->>CM: thread started
+    CM->>C: create ContextImpl(background_thread = B)
+
+    W->>C: enqueue outbound messages
+    C->>B: enqueue outbound messages
+    B->>E: delegate enqueue
+    E->>O: enqueue messages and signal eventfd
+
+    W->>C: wait_until(deadline)
+    C->>B: wait_until(deadline)
+    B->>E: delegate wait
+    E->>I: wait for inbound entry
+    Note over E,I: A verified message or terminal result arrives from the background thread.
+    I-->>E: inbound entry available
+    E-->>B: InboundAvailable or ShutdownRequested
+    B-->>C: background wait returns
+    C->>B: dequeue_inbound_messages()
+    B->>E: delegate dequeue
+    E->>I: drain and transfer available entries
+    C-->>W: wait_until() returns after dispatch
+
+    W->>C: request connection close
+    C->>B: request_shutdown(deadline)
+    B->>E: delegate shutdown request
+    E->>O: enqueue CloseConnection and notify scheduler

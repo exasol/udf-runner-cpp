@@ -7,10 +7,21 @@ the [background-thread design](background_thread_design.md), which owns the queu
 contracts. It does not add an API or redefine those contracts. The v2 runner documents describe the intended design;
 they do not claim that these components are already implemented.
 
-The [sequence diagram source](background_thread_event_loop_interaction.mmd) is the source of truth for the interaction
+The interaction is split into worker-thread and background-thread diagrams so their concurrent call paths remain
+separate.
+
+### Worker thread
+
+The [worker-thread Mermaid source](background_thread_worker_interaction.mmd) is the source of truth for this diagram.
+
+![Worker-thread calls through Context and BackgroundThreadImpl](background_thread_worker_interaction.svg)
+
+### Background thread
+
+The [background-thread Mermaid source](background_thread_scheduler_interaction.mmd) is the source of truth for this
 diagram.
 
-![BackgroundThreadImpl and EventLoop call flow](background_thread_event_loop_interaction.svg)
+![BackgroundThreadImpl scheduler calls to EventLoop](background_thread_scheduler_interaction.svg)
 
 ## Participants and call directions
 
@@ -26,6 +37,10 @@ There are two call paths:
 - **Worker and Context path:** the worker invokes Context operations such as enqueue and `wait_until()`. Context then
   forwards enqueue, wait, dequeue, and shutdown operations through `BackgroundThreadImpl` to `EventLoop`. The loop's
   queues transfer messages between Context and socket processing.
+
+The worker path runs on the worker's thread while `run_scheduler()` runs on the dedicated background thread. These
+paths proceed concurrently: outbound queue notifications wake the scheduler, and inbound queue entries wake a
+worker-side `wait_until()`.
 
 The scheduler does not call Context-facing methods to reach the event loop. Context does not access the scheduler,
 epoll registrations, socket, or queues directly.

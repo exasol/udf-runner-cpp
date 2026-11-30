@@ -1,0 +1,46 @@
+sequenceDiagram
+    participant CM as ContextManager
+    participant B as BackgroundThreadImpl
+    participant F as ThreadFactory
+    participant T as Background Thread
+    participant P as LinuxEpoll
+    participant E as EventLoop
+    participant O as Outbound Queue / eventfd
+    participant S as Socket
+    participant I as Inbound Queue
+
+    CM->>B: construct with EventLoop and LinuxEpoll
+    B->>F: create task running run_scheduler()
+    F-->>B: owned Thread
+    CM->>B: start after loop and queue setup
+    B->>T: start()
+    T->>B: run_scheduler()
+
+    loop until EventLoop shutdown completes
+        B->>E: descriptor_snapshot()
+        B->>P: add, modify, or release registrations
+        B->>E: next_deadline()
+        B->>P: wait(timeout)
+        alt descriptor readiness
+            O-->>P: outbound eventfd is readable
+            P-->>B: readiness events with tokens
+            B->>E: dispatch_ready_events(events)
+        else deadline expires
+            P-->>B: empty event set
+            B->>E: dispatch_ready_events(empty)
+        end
+        opt outbound work or CloseConnection is ready
+            E->>O: drain notification and outbound messages
+            E->>S: write pending frames
+        end
+        opt socket is readable
+            S-->>E: readable response bytes
+            E->>I: publish verified inbound messages
+        end
+        opt terminal transport or protocol failure
+            E->>I: publish first terminal result
+        end
+    end
+
+    T-->>B: scheduler task returns
+    B->>T: join before releasing EventLoop
