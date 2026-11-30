@@ -30,19 +30,23 @@ sequenceDiagram
             P-->>B: empty event set
             B->>E: dispatch_ready_events(empty)
         end
-        opt outbound work or CloseConnection is ready
+        opt terminal socket error or hangup is present
+            E->>I: latch first ErrorInfo and notify inbound waiters
+        end
+        opt socket is readable and transport remains active
+            S-->>E: readable response bytes
+            alt complete frame verifies
+                E->>I: publish verified inbound messages
+            else malformed frame
+                E->>I: latch first ErrorInfo and notify inbound waiters
+            end
+        end
+        opt outbound work is ready and no terminal error is latched
             E->>O: drain notification and outbound messages
             E->>S: write pending frames
         end
-        opt socket is readable
-            S-->>E: readable response bytes
-            E->>I: publish verified inbound messages
-        end
-        opt socket is writable with pending bytes
+        opt socket is writable with pending bytes and no terminal error is latched
             E->>S: continue pending frame writes
-        end
-        opt terminal transport or protocol failure
-            E->>I: publish first terminal result
         end
     end
 
