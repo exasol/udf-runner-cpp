@@ -1,6 +1,7 @@
 sequenceDiagram
     participant L as EventLoop
     participant S as OutboundMessageSelector
+    participant Z as Stream-0 control FIFO
     participant A as CallOutboundStateInterface
     participant Q as RecordBatchSendQueueInterface
     participant R as SendReadyCallQueue
@@ -22,7 +23,8 @@ sequenceDiagram
     end
     Note over L,T: Prior ActiveTransmission is complete
     L->>S: next(max_frame_buffer_bytes)
-    Note over L,S: Stream 0 was checked before next
+    S->>Z: check_front()
+    Z-->>S: no eligible stream-0 control
     S->>R: pop_ready_call()
     R-->>S: call_id
     S->>A: has_candidate()

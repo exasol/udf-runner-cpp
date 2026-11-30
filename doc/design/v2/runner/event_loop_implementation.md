@@ -35,7 +35,7 @@ the encoder and decoder handle wire conversion without doing socket I/O:
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
-| `OutboundMessageSelector` | Chooses the next ready call and delegates its message choice through `CallOutboundStateInterface` | `SendReadyCallQueue` and per-call interface objects |
+| `OutboundMessageSelector` | Prioritizes stream 0, then chooses a ready call and delegates its message choice through `CallOutboundStateInterface` | Stream-0 control FIFO, `SendReadyCallQueue`, and per-call interface objects |
 | `CallOutboundState` | Chooses the next control message or batch slice for one call | Outbound schema, pending controls, batch markers, and one `RecordBatchSendQueueInterface` |
 | `WireMessageEncoder` | Converts a message builder or selected batch slice into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
@@ -87,11 +87,11 @@ credit.
 
 ## OutboundMessageSelector and SendReadyCallQueue
 
-`EventLoop` owns `OutboundMessageSelector` and the stream-0 control FIFO. The selector owns one
-`CallOutboundStateInterface` object for each active nonzero call and hides those objects from `EventLoop`. Its
-selection algorithm chooses a ready call ID; that call's state chooses its message. The selector returns only the
-resulting `SelectedOutbound` to `EventLoop`, which passes it to `WireMessageEncoder` and owns the resulting
-`ActiveTransmission`. The loop finishes that transmission before selecting again.
+`EventLoop` owns `OutboundMessageSelector`. The selector owns the stream-0 control FIFO and one
+`CallOutboundStateInterface` object for each active nonzero call; it hides both from `EventLoop`. For a nonzero
+stream, its selection algorithm chooses a ready call ID and that call's state chooses its message. The selector
+returns only the resulting `SelectedOutbound` to `EventLoop`, which passes it to `WireMessageEncoder` and owns the
+resulting `ActiveTransmission`. The loop finishes that transmission before selecting again.
 
 ### CallOutboundState
 
@@ -100,7 +100,8 @@ outbound schema, a FIFO of pending call-control fragments, one `RecordBatchSendQ
 markers, and local close state. The selector does not inspect these fields or make per-call control-versus-batch
 choices.
 
-The selector routes an accepted call builder by its bound stream ID to that call's state. The state moves control
+The selector stores an accepted stream-0 builder in its own FIFO. It routes an accepted call builder by its bound
+stream ID to that call's state. The state moves control
 fields into `pending_controls`. If a `DataSchema` and batch occur together, it establishes the outbound schema
 before importing the batch's `ArrowArrayWrapper`. It transfers the resulting `RecordBatchWrapper`, the Context's
 reported total serialized buffer bytes, consumed admission budget, and group-end flag to
@@ -114,7 +115,8 @@ batch slices, and the associated logical batch when it has one. The send queue o
 of batch markers beside it records admission order, remaining rows, and whether the first slice is pending. When a
 slice is returned, the state updates the front marker to identify the first and final slice, including a zero-row
 batch. It then moves control fields due on that slice into `SelectedOutbound`. A control-only `CloseCall` remains
-pending until all earlier batch markers finish. `SendReadyCallQueue` stores only call IDs and membership bookkeeping.
+pending until all earlier batch markers finish. The selector's stream-0 FIFO owns its control builders until selected;
+`SendReadyCallQueue` stores only call IDs and membership bookkeeping.
 
 The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
 grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
@@ -148,15 +150,17 @@ nonzero call, and `retire_call(stream_id)` removes its ready entry and destroys 
 construction dependencies, so `EventLoop` neither creates nor receives a `CallOutboundState` reference.
 
 `SendReadyCallQueue` is a FIFO of IDs with at most one entry per call. Selector admission and credit delegation mark
-an affected call ready. `next(max_frame_buffer_bytes)` pops IDs until a state reports `has_candidate()`, then invokes
-that state's `next_message(max_frame_buffer_bytes)` and returns its result. It does not inspect control fragments or
-call `RecordBatchSendQueueInterface`. After a selected message it requeues the call at the tail if its state still
+an affected call ready. `next(max_frame_buffer_bytes)` first selects the front stream-0 control, if one is eligible.
+Otherwise it pops call IDs until a state reports `has_candidate()`, invokes that state's
+`next_message(max_frame_buffer_bytes)`, and returns its result. It does not inspect call-control fragments or call
+`RecordBatchSendQueueInterface`. After a selected call message it requeues the call at the tail if its state still
 has a candidate. A state that returns no message because it is blocked is not requeued until new work or credit
 arrives. Each call receives one frame opportunity per visit, and a selection attempt examines no more call IDs than
 were ready when it began.
 
-`EventLoop` handles stream 0 itself. Its FIFO has priority over ready calls, except that a queued
-`CloseConnection` waits for all previously accepted call work. Sustained ordinary stream-0 traffic can delay calls.
+The stream-0 FIFO has priority over ready calls, except that its front `CloseConnection` waits for all previously
+accepted call work. The selector checks `has_pending_work()` on its call states for that barrier and continues to
+serve ready calls while it waits. Sustained ordinary stream-0 traffic can delay calls.
 A call-7 batch B blocked on credit does not prevent that call's later independent `Reset` R from being selected by
 `CallOutboundState`; after credit arrives, B's next slice becomes selectable. If calls 7 and 9 remain ready, the
 selector alternates their IDs while stream 0 is empty. `ActiveTransmission` finishes each selected frame before the
@@ -232,25 +236,26 @@ public:
     Status admit(OutboundMessage&& message);
     std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes);
     std::optional<SelectedOutbound> next(std::uint64_t max_frame_buffer_bytes);
-    bool has_pending_call_work() const noexcept;
     void retire_call(std::uint64_t stream_id);
 
 private:
+    bool has_pending_call_work() const noexcept;
     CallOutboundStateFactory make_call_state_;
     std::unordered_map<std::uint64_t, std::unique_ptr<CallOutboundStateInterface>> calls_;
+    std::deque<std::unique_ptr<interface::ControlMessageBuilder>> stream_zero_controls_;
     SendReadyCallQueue ready_calls_;
 };
 
 class EventLoop {
-    OutboundMessageSelector selector_; // no CallOutboundState or interface member
-    std::deque<std::unique_ptr<interface::ControlMessageBuilder>> stream_zero_controls_;
+    OutboundMessageSelector selector_; // owns all outbound call and stream-0 state
     // Encoder and ActiveTransmission.
 };
 ```
 
 Selector tests provide a factory returning mock `CallOutboundStateInterface` objects to a real selector. They verify
-round-robin order, duplicate-ready suppression, blocked candidates, retirement, and that `next_message()` is invoked
-only on the selected mock. Separate `CallOutboundState` tests use a stateful send-queue fake to check credit
+stream-0 priority, the `CloseConnection` barrier, round-robin order, duplicate-ready suppression, blocked candidates,
+retirement, and that `next_message()` is invoked only on the selected mock. Separate `CallOutboundState` tests use a
+stateful send-queue fake to check credit
 blocking, independent-control overtaking, composite first/final-slice placement, and pending-control ownership.
 
 ### Close, failure, and ownership
@@ -259,11 +264,11 @@ A verified peer `CloseCall` makes the selector retire that call's state, droppin
 Later credit for the retired ID is ignored and does not recreate it. A selected frame already owned by
 `ActiveTransmission` keeps its buffers until its write completes or the loop aborts.
 
-`CloseConnection` is the last accepted connection message. `EventLoop` sends it only after
-`OutboundMessageSelector::has_pending_call_work()` is false and the active transmission completes. While it waits,
-the loop continues to select ready calls despite stream-0 priority. On shutdown deadline expiry it releases the
-stream-0 FIFO, selector, and active transmission without sending the close ahead of blocked work. Once the close
-frame completes, it sends no ordinary traffic.
+`CloseConnection` is the last accepted connection message. The selector makes it eligible only after its call states
+report no pending work. Because `EventLoop` asks for another selection only after the active transmission completes,
+the close cannot pass an active frame. While it waits, the selector continues to serve ready calls despite stream-0
+priority. On shutdown deadline expiry the loop releases the selector and active transmission without sending the
+close ahead of blocked work. Once the close frame completes, it sends no ordinary traffic.
 
 Admission, conversion, slicing, or encoding failure latches the loop's first terminal error. The loop stops ordinary
 socket work and releases unselected controls, batches, and active owners. A selected message is not retried after an
@@ -283,8 +288,7 @@ A dispatch turn performs the following bounded phases:
 2. Continue `IncrementalReceiver`. When a frame is complete, use `WireMessageDecoder` to verify it and plan inline
    buffers; when those buffers are complete, use the decoder to construct and publish the inbound message. Apply its
    verified credit through `OutboundMessageSelector` before publishing the Context-facing allowance.
-3. Drain outbound notifications, then admit queued call messages through `OutboundMessageSelector` and stream-0
-   messages to the loop's control FIFO.
-4. Continue `ActiveTransmission`. When it finishes, select eligible stream-0 control or ask the selector for its
-   next selected message, encode the result, and begin its transmission.
+3. Drain outbound notifications, then admit queued call and stream-0 messages through `OutboundMessageSelector`.
+4. Continue `ActiveTransmission`. When it finishes, ask the selector for its next selected message, encode the
+   result, and begin its transmission.
 5. Recheck terminal state, queued work, pending writes, and deadlines, then expose the next descriptor interests.
