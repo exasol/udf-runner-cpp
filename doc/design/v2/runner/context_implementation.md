@@ -57,8 +57,9 @@ The context-owned call registry tracks active streams and the high-water state d
 [stream management](stream_management.md#close-and-id-lifetime). The close-pending transition and the point at which
 the registry releases a call are defined in the [call-close rules](stream_management.md#call-close-ordering).
 
-`close_connection` is handled as a context shutdown event rather than as ordinary stream traffic. `close_call` remains
-part of its call's pending message and follows the ordering defined in the
+`close_connection` starts context shutdown and is retained in the control-stream pending list for one-time delivery;
+ordinary traffic is not routed after shutdown begins. `close_call` remains part of its call's pending message and
+follows the ordering defined in the
 [stream-management call-close rules](stream_management.md#call-close-ordering).
 
 `accept_call()` removes the next opening call from the context's unaccepted-call state and returns a `Call` bound to
@@ -165,9 +166,10 @@ required if a caller must retain the `ControlStream` object beyond the
 ## Peer-initiated close
 
 When the background-thread interface reports peer connection closure, Context transitions to `ClosingByPeer`, stops
-accepting worker operations, and then transitions to `Closed`. Later worker send and receive operations return
-`ContextClosed`. Transport handling is specified in the
-[background-thread design](background_thread_design.md).
+accepting ordinary worker operations, and then transitions to `Closed`. The verified peer `CloseConnection` message
+remains available through `ControlStream::receive()` exactly once, after earlier pending control messages; subsequent
+control receives return `ContextClosed`. Later worker send and receive operations return `ContextClosed`. Transport
+handling is specified in the [background-thread design](background_thread_design.md).
 
 ## Ownership and cleanup rules
 
