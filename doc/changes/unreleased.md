@@ -7,7 +7,6 @@ n/a
 
 ## Features / Enhancements
 
- - #129: Added the per-call record-batch send queue with context-budget accounting, peer-credit debt reconciliation, and row-aligned slicing
  - #148: Specified the background-thread event loop and scheduler-facing C++ interfaces, per-Context allocator pools,
    message-buffer release ownership, waitable-queue notification, and dedicated-thread ownership
  - #132: Implemented v2 stream registry, context dispatch, and call/control stream state
@@ -27,6 +26,7 @@ n/a
  - #36: Added developer guide for clang-tidy and clang-format
  - #38: Added SonarQube Public
  - #49: Added Bazel-based fuzzing for v2
+ - #129: Added v2 RecordBatchSendQueueInterface implementation
 
 ## Refactorings
 
