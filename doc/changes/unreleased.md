@@ -7,7 +7,10 @@ n/a
 
 ## Features / Enhancements
 
- - #129: Added RecordBatchSendQueueInterface and documented send-budget reconciliation across the context handoff and background send queues
+ - #129: Added the per-call record-batch send queue with context-budget accounting, peer-credit debt reconciliation, and row-aligned slicing
+ - #148: Specified the background-thread event loop and scheduler-facing C++ interfaces, per-Context allocator pools,
+   message-buffer release ownership, waitable-queue notification, and dedicated-thread ownership
+ - #132: Implemented v2 stream registry, context dispatch, and call/control stream state
  - #139: Defined a v2 thread abstraction and factory for background threads, with an owning native-thread facade and failure-recovery tests included in coverage
  - #73: Added v2 logging utilities with configurable severity levels and Debug-build traces
  - #134: Added v2 Arrow run-end and range-run helpers with lazy iterators, range-run slice support, and fuzz regressions
@@ -27,7 +30,6 @@ n/a
 
 ## Refactorings
 
-* #153: V2: Restricted the `//:interface` cc_library to Arrow C Data Interface dependencies
 * #125: Added a Lima-derived Podman build container for reproducible v2 Bazel builds
 * #121: Replaced direct FlatBuffer types in v2 message views with mockable, serialization-independent typed view wrappers
 * #111: Simplified v2 message-view presence APIs, split flow-control reset from send budget, removed builder encoding views, and retained control capabilities and call/control payloads in builder messages
