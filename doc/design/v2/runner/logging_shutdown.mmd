@@ -7,10 +7,11 @@ sequenceDiagram
 
     Note over C,T: Callers have stopped using provider streams
     C->>S: close record admission
-    C->>Q: enqueue Stop
-    Q->>W: records accepted before Stop
+    C->>S: wait for active commits to finish
+    C->>Q: enqueue Stop with accepted count
+    Q->>W: records and Stop in unspecified order
     W->>W: render each accepted record
-    Q->>W: Stop
+    W->>W: exit after accepted count is rendered
     W-->>C: writer exits
     C->>W: join
     Note over T,S: Later buffer cleanup discards pending text

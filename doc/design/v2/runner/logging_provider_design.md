@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document defines the v2 `LoggingProvider` introduced by ticket #142. It
+This document defines the v2 `LoggingProvider`. It
 replaces the direct `std::cerr` logging stub with a provider that accepts
 concurrent stream-style producer calls, preserves complete records, filters
 records before they reach output, and writes accepted records asynchronously.
@@ -63,13 +63,15 @@ as a live buffer needs them. The cache identifies the state by shared ownership
 rather than only its memory address, preventing a later provider from
 accidentally reusing an old cache entry.
 
-The producer buffer places either a complete `LogRecord` or, during shutdown,
-a stop item in the queue. Each record contains its severity, group, and text.
-The writer thread is the queue's only consumer and writes one complete rendered
-record to `std::cerr` at a time.
+Producer buffers place complete `LogRecord` objects in the queue. During
+shutdown, the root provider places a `Stop{accepted_records}` wake item in it.
+Each record contains its severity, group, and text. The writer thread is the
+queue's only consumer and writes one complete rendered record to `std::cerr` at
+a time.
 
 ```cpp
 enum class Severity { kError, kWarning, kNotice, kDebug, kVerbose };
+enum class LogPhase { kOpen, kClosed };
 
 struct LogRecord {
     Severity severity;
@@ -79,8 +81,14 @@ struct LogRecord {
 
 struct LogState {
     std::atomic<std::shared_ptr<const LogFilter>> filter;
+    std::atomic<LogPhase> phase;
+    std::atomic<std::size_t> active_commits;
+    std::atomic<std::size_t> accepted_records;
     BlockingMpmcQueue<LogItem> queue;
     std::thread writer;
+
+    [[nodiscard]] bool try_begin_commit();
+    void end_commit();
 };
 
 class LoggingProvider final {
@@ -102,6 +110,9 @@ public:
     std::ostream& notice() override;
     std::ostream& debug() override;
     std::ostream& verbose() override;
+    [[nodiscard]] bool isNoticeEnabled() const override;
+    [[nodiscard]] bool isDebugEnabled() const override;
+    [[nodiscard]] bool isVerboseEnabled() const override;
 
 private:
     std::shared_ptr<LogState> state_;
@@ -147,21 +158,35 @@ reset or alter the instance group: every record from the `protocol` instance
 has group `protocol`.
 
 ```cpp
-void QueueStreamBuf::commit_record()
+bool QueueStreamBuf::commit_record()
 {
-    if (pending_.empty()) return;
+    if (pending_.empty()) return true;
+    if (!state_->try_begin_commit()) {
+        pending_.clear();
+        return true;
+    }
+    const auto finish = std::scope_exit([&] { state_->end_commit(); });
 
     const auto filter = state_->filter.load();
     if (filter->allows(severity_, group_)) {
-        state_->queue.enqueue(LogRecord{severity_, group_, std::move(pending_)});
+        LogRecord record{severity_, group_, std::move(pending_)};
+        if (!state_->queue.enqueue(std::move(record))) {
+            return false;
+        }
+        state_->accepted_records.fetch_add(1, std::memory_order_release);
     }
     pending_.clear();
+    return true;
 }
 ```
 
-The pseudocode illustrates the ordering only. Production code handles
-allocation failure as an exceptional failure; it never classifies such a
-failure as an intentional dropped log record.
+`xsputn()` stops at a failed commit, `overflow()` returns `traits_type::eof()`,
+and `sync()` returns `-1`. The associated `std::ostream` therefore sets
+`badbit` and throws `std::ios_base::failure` when its exception mask requests
+it. A false return from `enqueue()` is an allocation failure, not a normal
+dropped record, and is handled explicitly through that stream failure path.
+The pseudocode illustrates this contract rather than the full stream-buffer
+bookkeeping.
 
 ## Filters
 
@@ -208,18 +233,18 @@ The writer renders levels using uppercase labels: `ERROR`, `WARNING`,
 the tags according to the logging utility's formatting rules. An empty group is
 rendered as an ungrouped record rather than as a fabricated group.
 
-The writer blocks waiting for queue items. It writes accepted `LogRecord`
-items in queue order and exits only after consuming a stop item. Provider
-destruction has a caller-side precondition: clients have stopped using the
-provider and its returned streams. It then enqueues the stop item and joins the
-writer. FIFO queue ordering places the stop item behind every record already
-accepted by that provider, so destruction drains accepted records before it
-returns. It may wait for output I/O; producer logging calls do not.
+The writer blocks waiting for queue items and writes each accepted `LogRecord`.
+The underlying MPMC queue does not establish one global ordering across
+concurrent producers, so the writer never treats the order in which it sees a
+stop item as proof that every record has been drained. Instead, the stop item
+carries the final number of accepted records and the writer exits only after it
+has written that many records. Provider destruction may wait for output I/O;
+producer logging calls do not.
 
 Thread-local streams can keep `LogState` alive after provider destruction, but
 they are not valid for further caller use once the provider begins shutdown.
-The shutdown sequence below defines how the state prevents late commits from
-being placed behind the stop item.
+The shutdown sequence below defines the atomic admission protocol that prevents
+late commits without adding a producer-side mutex.
 
 ```mermaid
 sequenceDiagram
@@ -257,20 +282,34 @@ producer write.
 
 The provider performs shutdown in this order:
 
-1. It marks `LogState` as closed for new record commits. A stream buffer that
-   reaches a newline or `sync()` after this point clears its pending text and
+1. It atomically changes `LogState::phase` from open to closed. A stream buffer
+   reaching a newline or `sync()` after this point clears its pending text and
    does not enqueue a record.
-2. It enqueues the stop item. Every record accepted before the close transition
-   precedes that item in the FIFO queue.
-3. The writer consumes and renders all preceding records, consumes the stop
-   item, and exits.
-4. The destructor joins the writer before releasing its own `shared_ptr` to
+2. It waits until `active_commits` becomes zero. A producer enters that counter
+   only after observing an open phase and rechecks the phase after entering;
+   therefore every producer that can still enqueue is counted before shutdown
+   takes its final count.
+3. It reads `accepted_records` and enqueues `Stop{accepted_records}`. The stop
+   item wakes the writer; it is not an ordering barrier. If this enqueue fails,
+   destruction terminates rather than silently losing the shutdown signal and
+   blocking forever.
+4. The writer exits only after it has rendered the count carried by the stop
+   item. It continues consuming records even if it dequeues the stop item
+   before another record from a concurrent producer.
+5. The destructor joins the writer before releasing its own `shared_ptr` to
    `LogState`.
 
-The close transition and stop-item enqueue are serialized with record commit,
-so a record has one unambiguous result: it is either accepted before shutdown
-and drained, or it is rejected after shutdown begins. The writer never exits
-while an accepted record is still ahead of its stop item.
+The phase gate, active-commit counter, and accepted-record counter use atomic
+operations only; producers do not acquire a shared mutex. A record consequently
+has one unambiguous result: it is accepted and included in the shutdown count,
+or it is rejected after shutdown begins. Queue dequeue order cannot make the
+writer exit before all accepted records are rendered.
+
+The producer admission operation increments `active_commits`, then rechecks
+`phase` before it commits. If shutdown closed the phase between those two
+operations, it decrements the counter and rejects the record. This recheck
+prevents shutdown from observing zero active commits while a producer is about
+to enqueue.
 
 A thread-local stream may outlive the provider because it retains shared
 ownership of `LogState`. That ownership exists only to make its eventual
@@ -309,9 +348,11 @@ Tests cover the following observable behavior:
   or thread-local cleanup while the provider remains open;
 - group and severity filtering occurs before enqueue, including the empty and
   non-empty group-allowlist cases;
+- an `enqueue()` allocation failure makes the affected stream fail and is never
+  counted or treated as an intentional dropped record;
 - `UDF_LOG_LEVEL` and `UDF_LOG_GROUPS` parsing, lazy logging, and release-build
   verbose suppression retain their specified behavior;
-- shutdown accepts no later records, drains every already accepted record, and
-  joins the writer; pending text cleaned up after shutdown starts is discarded;
-  and
+- shutdown accepts no later records, drains every already accepted record even
+  when the queue dequeues its stop item out of producer order, and joins the
+  writer; pending text cleaned up after shutdown starts is discarded; and
 - producer calls do not wait for writer output I/O.
