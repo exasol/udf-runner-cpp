@@ -399,7 +399,7 @@ optional. Payload indexing outside the available range returns `nullptr`.
 `DataSchemaView` exposes the Arrow schema ownership and its correlation flags. `RecordBatchView` exposes the Arrow
 array ownership and `is_end_of_group`. The move operations are rvalue-qualified and leave the corresponding message
 field empty. A second schema extraction returns an empty smart pointer; a second array extraction returns an empty
-`ArrowArrayWrapper` with a null release callback and no pool owner.
+`ArrowArrayWrapper` with a null release callback and no retained releaser.
 
 The specialized view contracts are:
 
@@ -494,9 +494,10 @@ an `ArrowSchemaPtr`. The conceptual `record_batch` field contains the interface-
 `array` field is an `ArrowArrayWrapper`.
 
 `ArrowSchemaPtr` is a move-only `std::unique_ptr` with a deleter that calls the Arrow C Data Interface `release`
-callback when present. `ArrowArrayWrapper` is a move-only value that owns the C array and any dedicated pool owner;
-its destructor releases the array before the pool owner. The
-[Arrow batch ownership design](arrow_batch_ownership.md) defines the wrapper and the optional Arrow C++ bridge.
+callback when present. `ArrowArrayWrapper` is a move-only value that owns the C array and retains a
+`MessageBufferReleaser` when the allocator is not global; its destructor releases the array before dropping that
+reference. The [Arrow batch ownership design](arrow_batch_ownership.md) defines the wrapper and the optional Arrow C++
+bridge.
 
 `DataSchema.schema` describes one direction of a call's data stream. It is sent once per direction, before or together
 with that direction's first `RecordBatch`. A later `RecordBatch` uses the previously announced schema and flags and
@@ -541,7 +542,7 @@ before dereferencing them.
 The top-level `CallMessageView` must remain alive until both specialized views have extracted their owners. The
 caller imports `schema` once as `imported_schema`, checks the Arrow result before using its value, and may reuse
 that schema for later batches in the direction. The resulting `RecordBatchWrapper` owns the imported Arrow data and
-its pool independently of the protocol view.
+its allocator lifetime independently of the protocol view.
 
 Ownership follows the Arrow release contract:
 
@@ -552,8 +553,8 @@ Ownership follows the Arrow release contract:
   send;
 - after successful acceptance, the context takes the owners and therefore the release responsibility;
 - a failed send before acceptance leaves the owners with the builder/caller;
-- successful Arrow C++ import transfers the usable data and pool into `RecordBatchWrapper` and must not be followed
-  by manual calls to `ArrowArray::release` or `ArrowSchema::release`;
+- successful Arrow C++ import transfers the usable data and retained releaser into `RecordBatchWrapper` and must not
+  be followed by manual calls to `ArrowArray::release` or `ArrowSchema::release`;
 - no object may be released more than once.
 
 ## Dispatch and consumption rules
