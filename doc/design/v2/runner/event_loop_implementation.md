@@ -109,25 +109,27 @@ state. The send queue owns the pending batches and all slicing progress. The sel
 or make per-call control-versus-batch choices.
 
 The selector stores an accepted stream-0 builder in its own FIFO. It routes an accepted call builder by its bound
-stream ID to that call's state. On admission, `CallOutboundState` moves the internal `CallMessage` value out of the
-accepted concrete builder. Its `take_message() &&` operation is internal to the concrete opening and ordinary call
-builder implementations; the worker-facing builder interfaces do not change. The state splits that value into
-control-only `CallMessage` fragments according to send eligibility. It wraps the extracted record batch in a
-`RecordBatchWrapper` and enqueues it with Context-reported total serialized buffer bytes, consumed admission budget,
-and the group-end flag. The send queue owns peer credit, batch debt, the
-first-batch credit exemption, all batch slicing progress, and row-aligned slicing; it computes row sizes when
-selecting a slice, as assumed from
+stream ID to that call's state. The [call-message admission activity](event_loop_call_admission.mmd) shows how
+`CallOutboundState` moves the internal `CallMessage` value out of the accepted concrete builder, partitions its
+control fields, and enqueues an optional batch. The concrete opening and ordinary call builder implementations
+provide the internal `take_message() &&` operation; worker-facing builder interfaces do not change. The send queue
+owns peer credit, batch debt, the first-batch credit exemption, all batch slicing progress, and row-aligned slicing;
+it computes row sizes when selecting a slice, as assumed from
 [PR #130](https://github.com/exasol/udf-runner-cpp/pull/130). The wrappers retain their buffer releaser through
 queueing, encoding, and partial writes.
 
-`CallOutboundState` partitions fields from each accepted `CallMessage` into up to three control-only fragments:
-`OpenCall` and `DataSchema` fields that must precede the first batch slice; independent fields such as `Payloads`,
-`Reset`, and nonterminal `Error` that may be selected between slices; and terminal `CloseCall` with its terminal
-`Error`, which waits until the send queue reports `empty()`. Empty fragments are omitted. The resulting fragments
-retain the original stream ID and enter `pending_controls` in eligibility order. Independent fields may therefore
-pass unsent batch slices, while `CloseCall` stays behind earlier controls and is sent only after all queued slices.
+![CallOutboundState admission activity](event_loop_call_admission.svg)
+
+[Mermaid source](event_loop_call_admission.mmd)
+
+Each nonempty control fragment retains the original stream ID and enters `pending_controls` in eligibility order.
 The selector's stream-0 FIFO owns its control builders until selected; `SendReadyCallQueue` stores only call IDs and
 membership bookkeeping.
+
+`OutboundMessageSelector::admit()` stores stream-0 controls or routes call messages to their active state, then marks
+the call ready when appropriate. A message for a call ID whose state was already retired is debug-logged and
+discarded; admission does not recreate the state. Admission and `RecordBatchSendQueueInterface::enqueue_batch()` are
+infallible for Context-accepted messages.
 
 The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
 grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
@@ -137,13 +139,11 @@ for a retired call. `available_budget()` is an admission-accounting value, not a
 batch; [stream management](stream_management.md) governs call identity.
 
 `CallOutboundState::next_message(max_frame_buffer_bytes)` makes every per-call message choice. It preserves FIFO
-order among control fragments and relies on `RecordBatchSendQueueInterface` to preserve logical batch order. The
-state may select independent `Payloads`, `Reset`, `next_send_budget_in_bytes`, and nonterminal `Error` fields
-between batch slices. `OpenCall` and `DataSchema` are selected before a batch is eligible, in control-only frames;
-the first batch follows them. A `CloseCall` and its terminal `Error` stay together in a control-only fragment behind
-earlier controls and are selected only after `send_queue.empty()` is true. Thus one accepted composite builder may
-produce multiple frames and peer-visible views without the call state tracking slice boundaries. These choices
-respect the [wire close rules](../protocol/low_level/protocol.md#close-semantics).
+order among eligibility-ordered control fragments and relies on `RecordBatchSendQueueInterface` to preserve logical
+batch order. The control fragment eligibility shown in the admission activity lets independent fields pass unsent
+batch slices while keeping `CloseCall` behind them until `send_queue.empty()` is true. One accepted composite
+builder may therefore produce multiple frames and peer-visible views without the call state tracking slice
+boundaries. These choices respect the [wire close rules](../protocol/low_level/protocol.md#close-semantics).
 
 `has_candidate()` means the state can produce a message now. It controls whether the selector places the call in the
 ready queue. Admission, an independent control, or new peer credit can make it true. A credit-blocked batch alone
@@ -196,8 +196,8 @@ The sketch shows the ownership and test seam. A concrete accepted builder transf
 `CallMessage` to `CallOutboundState`; the state moves individual fields into control-only `CallMessage` fragments
 and extracts the batch. The fragments contain no record batch. `RecordBatchSlice` is the send queue's slice result: a
 `RecordBatchWrapper`, serialized buffer byte count, and group-end flag. The wrapper-based batch type follows the PR
-#130/#147 integration assumptions; omitted field accessors, constructors, and error handling do not change these
-ownership boundaries.
+#130/#147 integration assumptions; omitted field accessors and constructors do not change these ownership
+boundaries.
 
 ```cpp
 class CallMessageBuilderImpl {
@@ -221,8 +221,8 @@ struct RecordBatchSlice {
 
 class RecordBatchSendQueueInterface {
 public:
-    virtual arrow::Status enqueue_batch(RecordBatchWrapper&& batch, std::uint64_t total_bytes,
-                                        std::uint64_t consumed_budget, bool is_end_of_group) = 0;
+    virtual void enqueue_batch(RecordBatchWrapper&& batch, std::uint64_t total_bytes,
+                               std::uint64_t consumed_budget, bool is_end_of_group) = 0;
     virtual std::uint32_t add_send_budget(std::uint32_t bytes) noexcept = 0;
     virtual std::optional<RecordBatchSlice> dequeue_slice(std::uint64_t max_frame_buffer_bytes) = 0;
     virtual bool empty() const noexcept = 0;
@@ -237,7 +237,7 @@ struct SelectedOutbound {
 class CallOutboundStateInterface {
 public:
     virtual ~CallOutboundStateInterface() = default;
-    virtual Status admit(OutboundMessage&& message) = 0;
+    virtual void admit(OutboundMessage&& message) = 0;
     virtual std::uint32_t add_peer_credit(std::uint32_t bytes) = 0;
     virtual bool has_candidate() const noexcept = 0;
     virtual bool has_pending_work() const noexcept = 0;
@@ -246,7 +246,7 @@ public:
 
 class CallOutboundState final : public CallOutboundStateInterface {
 public:
-    Status admit(OutboundMessage&& message) override;
+    void admit(OutboundMessage&& message) override;
     std::uint32_t add_peer_credit(std::uint32_t bytes) override;
     bool has_candidate() const noexcept override;
     bool has_pending_work() const noexcept override;
@@ -265,7 +265,7 @@ class OutboundMessageSelector {
 public:
     explicit OutboundMessageSelector(CallOutboundStateFactory make_call_state);
     void register_call(std::uint64_t stream_id);
-    Status admit(OutboundMessage&& message);
+    void admit(OutboundMessage&& message);
     std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes);
     std::optional<SelectedOutbound> next(std::uint64_t max_frame_buffer_bytes);
     void retire_call(std::uint64_t stream_id);
@@ -303,9 +303,9 @@ the close cannot pass an active frame. While it waits, the selector continues to
 priority. On shutdown deadline expiry the loop releases the selector and active transmission without sending the
 close ahead of blocked work. Once the close frame completes, it sends no ordinary traffic.
 
-Admission, conversion, slicing, or encoding failure latches the loop's first terminal error. The loop stops ordinary
-socket work and releases unselected controls, batches, and active owners. A selected message is not retried after an
-encoder failure because the connection is terminal; successful encoding transfers buffer ownership to
+Conversion, slicing, or encoding failure latches the loop's first terminal error. The loop stops ordinary socket
+work and releases unselected controls, batches, and active owners. A selected message is not retried after an encoder
+failure because the connection is terminal; successful encoding transfers buffer ownership to
 `ActiveTransmission`.
 
 ## A dispatch turn
