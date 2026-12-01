@@ -146,7 +146,8 @@ original stream ID, and empty fragments are omitted. The selector moves each acc
 `ControlMessage` into its FIFO; `SendReadyCallQueue` stores only call IDs and membership bookkeeping.
 
 `OutboundMessageSelector::admit()` moves stream-0 messages into its control FIFO or routes call messages to their
-active state, then marks the call ready when appropriate. A message for a call ID whose state was already retired is
+active state, then marks the call ready when appropriate. An accepted local opening builder registers its call
+state before the selector admits that builder. A message for a call ID whose state was already retired is
 debug-logged and discarded; admission does not recreate the state. Admission and
 `RecordBatchSendQueueInterface::enqueue_batch()` are infallible for Context-accepted messages.
 
@@ -183,9 +184,11 @@ completed. The selector does not need to observe or track active transmission st
 ### Choosing the next call
 
 The selector creates and owns each `CallOutboundStateInterface` through an injected factory. The production factory
-creates `CallOutboundState`; selector tests inject mock states. `register_call(stream_id)` creates a state for a
-nonzero call, and `retire_call(stream_id)` removes its ready entry and destroys the state. The factory closes over
-construction dependencies, so `EventLoop` neither creates nor receives a `CallOutboundState` reference.
+creates `CallOutboundState`; selector tests inject mock states. An accepted local opening builder registers its
+state during selector admission. For an inbound call, `EventLoop` registers the state after validating a new
+`OpenCall` and before applying credit from that message. `retire_call(stream_id)` removes the ready entry and
+destroys the state on `CloseCall`; the selector stores only active states. The factory closes over construction
+dependencies, so `EventLoop` neither creates nor receives a `CallOutboundState` reference.
 
 `SendReadyCallQueue` is a FIFO of IDs with at most one entry per call. Selector admission and credit delegation mark
 an affected call ready. `next(max_frame_buffer_bytes)` first selects the front stream-0 control, if one is eligible.
@@ -206,14 +209,15 @@ A call-7 batch B blocked on credit does not prevent that call's later independen
 selector alternates their IDs while stream 0 is empty. `ActiveTransmission` finishes each selected frame before the
 loop asks the selector for another message.
 
-The numbered [outbound data flow](event_loop_selector.mmd) shows one batch-send path. Its credit steps are optional;
-a blocked slice ends that selection attempt.
-
-![Outbound call selection data flow](event_loop_selector.svg)
-
-The [outbound call sequence](event_loop_selector_call_order.mmd) shows the same calls over time.
+The [outbound call sequence](event_loop_selector_call_order.mmd) shows local opening registration, subsequent
+message admission, and selection over time.
 
 ![EventLoop, selector, and call-state call order](event_loop_selector_call_order.svg)
+
+The [inbound call sequence](event_loop_receive_call_sequence.mmd) shows receive-side registration before peer credit
+is applied and call-state retirement on close.
+
+![EventLoop inbound call registration and credit handoff](event_loop_receive_call_sequence.svg)
 
 The sketch shows the ownership and test seam. Concrete accepted builders transfer their internal message values to
 the selector or `CallOutboundState`. `CallMessage` fragments contain no record batch. Each per-call send queue is
@@ -350,8 +354,9 @@ A dispatch turn performs the following bounded phases:
 1. Consume the synchronized shutdown request and check expired deadlines. Record a fatal socket error before starting
    ordinary work. A hangup flag alone still permits reading the remaining bytes to establish EOF or complete a close.
 2. Continue `IncrementalReceiver`. When a frame is complete, use `WireMessageDecoder` to verify it and plan inline
-   buffers; when those buffers are complete, use the decoder to construct and publish the inbound message. Apply its
-   verified credit through `OutboundMessageSelector` before publishing the Context-facing allowance.
+   buffers; when those buffers are complete, use the decoder to construct the inbound message. For a new validated
+   `OpenCall`, register its selector state before applying peer credit from that message. Then publish the inbound
+   message and any resulting allowance.
 3. Drain outbound notifications, then admit queued call and stream-0 messages through `OutboundMessageSelector`.
 4. Continue `ActiveTransmission`. When it finishes, ask the selector for its next selected message, encode the
    result, and begin its transmission.

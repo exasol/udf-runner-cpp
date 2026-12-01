@@ -1,0 +1,45 @@
+sequenceDiagram
+    participant K as Socket
+    participant L as EventLoop
+    participant R as IncrementalReceiver
+    participant D as WireMessageDecoder
+    participant V as Inbound call validation
+    participant S as OutboundMessageSelector
+    participant A as CallOutboundStateInterface
+    participant Q as RecordBatchSendQueueInterface
+    participant I as Inbound SPSC queue
+    participant C as Context
+
+    K-->>L: readable response bytes
+    L->>R: consume bytes
+    R-->>L: complete frame
+    L->>D: verify and decode frame
+    D-->>L: CallMessageView(stream_id, fields)
+    L->>V: validate stream ID and call ordering
+    V-->>L: valid call message
+    alt message contains a new OpenCall
+        L->>S: register_call(stream_id)
+        S->>A: create per-call outbound state
+        A-->>S: registered state
+    else message belongs to an active call
+        Note over L,S: State was registered when the call opened
+    end
+    opt message carries verified peer credit and does not close the call
+        L->>S: add_peer_credit(stream_id, grant)
+        S->>A: add_peer_credit(grant)
+        A->>Q: add_send_budget(grant)
+        Q-->>A: Context allowance
+        A-->>S: Context allowance
+        S-->>L: Context allowance
+    end
+    opt message contains CloseCall
+        L->>S: retire_call(stream_id)
+        S->>S: remove ready entry and active state
+    end
+    L->>I: publish verified message and allowance
+    I-->>C: message available
+
+    opt later credit arrives for the retired call
+        L->>S: add_peer_credit(stream_id, grant)
+        S-->>L: ignore and do not recreate call state
+    end

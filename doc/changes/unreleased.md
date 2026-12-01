@@ -37,8 +37,8 @@ n/a
 
 ## Internal
 
-- #160: Specified v2 EventLoop transport components, self-identifying outbound message selection, per-call credit
-  handoff, and dispatch ordering.
+- #160: Specified v2 EventLoop transport components, outbound message selection, inbound and outbound call-state
+  registration sequences, per-call credit handoff, and dispatch ordering.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind
