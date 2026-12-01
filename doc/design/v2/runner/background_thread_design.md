@@ -75,9 +75,9 @@ deadlines. The scheduler owns waiting and registration refresh, while the loop o
 The loop handles socket readiness using non-blocking operations. It treats `EINTR` as retryable and `EAGAIN` or
 `EWOULDBLOCK` as a return to readiness waiting. It reads arbitrary fragments into the decoder, publishes complete
 verified messages in order, and retains incomplete bytes. It serializes outbound logical messages into frames and
-preserves FIFO order across partial writes. Read and write processing are bounded per cycle so continuous activity in
-one direction does not starve the other. Detailed send credit and stream ordering rules are in
-[context implementation](context_implementation.md#background-credit-and-split-state).
+completes each partial frame before selecting another. Read and write processing are bounded per cycle so continuous
+activity in one direction does not starve the other. The [event-loop implementation](event_loop_implementation.md)
+defines control-message selection between batch slices and per-call credit reconciliation.
 
 When socket and outbound readiness arrive together, the loop records terminal socket errors first, processes readable
 socket bytes and publishes complete inbound messages, then processes outbound messages and pending writes. It rechecks
@@ -104,8 +104,10 @@ entry distinguishes a terminal result from a protocol message, so no synthetic p
 
 The Context owns protocol shutdown policy. It stops accepting new worker messages, queues the required
 `CloseConnection` message, and calls `request_shutdown(deadline)` with its absolute steady-clock deadline. The event
-loop sends accepted messages in FIFO order, completes the close exchange when possible, and exits when the peer reply
-arrives or the deadline expires. On deadline expiry it stops socket work and releases messages still owned by the
+loop selects accepted messages according to the
+[event-loop policy](event_loop_implementation.md#outboundmessageselector-and-sendreadycallqueue), completes the close
+exchange when possible, and exits when the peer reply arrives or the deadline expires. On deadline expiry it stops
+socket work and releases messages still owned by the
 transport. `BackgroundThreadImpl` joins its thread before releasing the event loop, socket, or queue endpoints. A
 terminal socket or protocol failure skips the close exchange and preserves the first failure.
 

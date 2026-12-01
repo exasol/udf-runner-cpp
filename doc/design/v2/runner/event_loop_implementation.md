@@ -1,0 +1,358 @@
+# EventLoop Implementation Design
+
+## Scope and dependency assumptions
+
+This design addresses [#160](https://github.com/exasol/udf-runner-cpp/issues/160). It describes the intended
+implementation beneath the [background-thread contract](background_thread_design.md). The scheduler owns readiness
+waits; `EventLoop` owns transport progress. The existing implementation and the two dependency PRs do not yet provide
+all of the interfaces sketched here.
+
+The dependency baseline is [PR #130](https://github.com/exasol/udf-runner-cpp/pull/130) at `ecdd6e0`, including its
+review comments through November 30, 2026, and
+[PR #147](https://github.com/exasol/udf-runner-cpp/pull/147) at `5b487d7`.
+The design uses these integration assumptions:
+
+- Context receives unsliced record batches and computes the total serialized buffer size by summing column-buffer
+  sizes. Context sends that total and its consumed admission budget with the batch. It does not scan rows or pass a
+  `row_buffer_bytes` vector. `RecordBatchSendQueue` computes row sizes while selecting slices, as requested in
+  [the row-sizing review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740417035) and
+  [the unsliced-input review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740648156).
+- Batch ownership crosses the queue through `ArrowArrayWrapper`, then through `RecordBatchWrapper` internally,
+  following [the wrapper review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740365757).
+- Both wrappers keep `MessageBufferReleaser` alive for their owned buffers. This is the agreed assumption for #147;
+  its current `MemoryPoolOwner` sketch is not the final ownership shape used here. Conversions remain free functions
+  in the Arrow bridge, and the core API exposes no Arrow C++ symbols.
+
+The [low-level protocol](../protocol/low_level/protocol.md) and
+[data-stream rules](../protocol/low_level/data_stream.md) remain authoritative for wire behavior. Frame-size limits,
+first-batch credit exceptions, schema order, and close semantics come from those documents. Scheduling and lifetime
+choices below are runner implementation policy.
+
+## Transport components
+
+`EventLoop` coordinates six scheduler-side components. The I/O cursors retain progress across readiness turns;
+the encoder and decoder handle wire conversion without doing socket I/O:
+
+| Component | Responsibility | Owns |
+| --- | --- | --- |
+| `OutboundMessageSelector` | Prioritizes stream 0, then chooses a ready call and delegates its message choice through `CallOutboundStateInterface` | Stream-0 control FIFO, `SendReadyCallQueue`, and per-call interface objects |
+| `CallOutboundState` | Chooses the next control message or batch slice for one call | Outbound schema, pending controls, and one `RecordBatchSendQueueInterface` |
+| `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
+| `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
+| `IncrementalReceiver` | Continues a partially received wire message | Prefix/frame/buffer cursor, allocator, decode plan, and unpublished inline buffers |
+| `WireMessageDecoder` | Verifies a complete frame, plans its inline buffers, and converts the complete input into an inbound message | Temporary conversion state; transfers verified frame and buffer ownership to the inbound message |
+
+### Sending
+
+![EventLoop sending components](event_loop_sending_components.svg)
+
+[Mermaid source](event_loop_sending_components.mmd)
+
+### Receiving
+
+![EventLoop receiving components](event_loop_receiving_components.svg)
+
+[Mermaid source](event_loop_receiving_components.mmd)
+
+The diagrams split data flow at the socket. `EventLoop` invokes the selector and owns `ActiveTransmission`. The
+selector chooses a call and asks its `CallOutboundStateInterface` for a message. `EventLoop` receives only the
+selected message and passes it to the encoder.
+
+`CallOutboundState` may let a queued control message pass unsent batch slices of its call. `EventLoop` selects again
+only after the active transmission finishes, so it never interleaves bytes from two frames. The encoder and decoder
+do not access the socket, and neither I/O cursor chooses another message. This separation makes short socket
+operations independent of call scheduling.
+
+## State and thread access
+
+An event loop serves one connection. Its scheduler-side state has one active executor at a time, including under a
+future thread-pool scheduler. Context-facing operations run concurrently on the single Context thread. Neither side
+reads the other's mutable transport or dispatch state directly.
+
+| State | Owner and access |
+| --- | --- |
+| Connected nonblocking `socket::Socket` | Loop; scheduler thread only |
+| `IncrementalReceiver`, its decode plan, and current message allocator | Loop; scheduler thread only |
+| `WireMessageDecoder` | Loop; scheduler thread only; no persistent per-message state |
+| `OutboundMessageSelector` and its `CallOutboundState` instances | Loop; scheduler thread only |
+| `WireMessageEncoder` and `ActiveTransmission` | Loop; scheduler thread only |
+| Outbound waitable SPSC queue | Context produces; scheduler consumes |
+| Inbound blocking SPSC queue | Scheduler produces; Context consumes |
+| Staged inbound message and observed terminal result | Loop's Context-facing endpoint; Context thread only |
+| Shutdown request and earliest requested deadline | Synchronized request slot, with its own notification fd |
+| Allocator pool | Context owns it and keeps it alive until loop execution has ended |
+
+`BackgroundThreadImpl` forwards Context-facing calls; staging belongs to the loop's Context-facing endpoint so direct
+pool scheduling has identical behavior. It is not shared with the scheduler-side decoder.
+
+Per-call transport state consists of selector-owned `CallOutboundState` and loop-owned inbound schema state. It holds
+no worker `Call` object. `EventLoop` accesses outbound state only through `OutboundMessageSelector`.
+Context retains the authoritative worker-facing registry and stream validation described in
+[stream management](stream_management.md). Transport state
+is created for a locally accepted opening message or a validated peer opening message and is retired on close. Late
+frames are still fully consumed to preserve framing, but do not recreate retired transport state or replenish its
+credit.
+
+## OutboundMessageSelector and SendReadyCallQueue
+
+`EventLoop` owns `OutboundMessageSelector`. The selector owns the stream-0 control FIFO and one
+`CallOutboundStateInterface` object for each active nonzero call; it hides both from `EventLoop`. For a nonzero
+stream, its selection algorithm chooses a ready call ID and that call's state chooses its message. The selector
+returns a `SelectedOutbound` variant containing a `ControlMessage`, `CallMessage`, or `RecordBatchSlice` to
+`EventLoop`, which passes it to `WireMessageEncoder` and owns the resulting `ActiveTransmission`. The loop finishes
+that transmission before selecting again. Each alternative carries its stream ID, including the per-call queue's
+ID on `RecordBatchSlice`.
+
+### CallOutboundState
+
+`CallOutboundState` is a separate scheduler-side class implementing `CallOutboundStateInterface`. It owns one call's
+outbound schema, a FIFO of pending call-control fragments, one `RecordBatchSendQueueInterface`, and local close
+state. The send queue owns the pending batches and all slicing progress. The selector does not inspect these fields
+or make per-call control-versus-batch choices.
+
+The selector stores an accepted stream-0 builder in its own FIFO. It routes an accepted call builder by its bound
+stream ID to that call's state. The concrete opening and ordinary call builder implementations provide the internal
+`take_message() &&` operation; worker-facing builder interfaces do not change. The send queue owns peer credit, batch
+debt, the first-batch credit exemption, all batch slicing progress, and row-aligned slicing; it computes row sizes
+when selecting a slice, as assumed from
+[PR #130](https://github.com/exasol/udf-runner-cpp/pull/130). The wrappers retain their buffer releaser through
+queueing, encoding, and partial writes.
+
+`CallOutboundState::admit()` moves the built message into scheduler-owned state. It divides control fields by their
+send eligibility and transfers the optional record batch to `RecordBatchSendQueueInterface`:
+
+```text
+CallOutboundState::admit(accepted_builder, batch_metadata):
+    message = move accepted_builder.take_message()
+    parts = split message into pending controls, terminal controls, state updates, and optional batch:
+        pending_controls: OpenCall, DataSchema, Payloads, Reset,
+                          next_send_budget_in_bytes, nonterminal Error
+        terminal_controls: CloseCall with terminal Error
+
+    if parts.batch exists:
+        wrapped_batch = RecordBatchWrapper(move parts.batch)
+        send_queue.enqueue_batch(wrapped_batch, batch_metadata.total_bytes,
+                                 batch_metadata.consumed_budget,
+                                 batch_metadata.is_end_of_group)
+
+    update outbound schema and local close state from parts.state_updates
+    append each nonempty fragment to its FIFO, preserving admission order
+```
+
+`pending_controls` and `terminal_controls` are separate `std::deque<CallMessage>` queues. Every pending control is
+selected before the next batch slice; this naturally places `OpenCall` and `DataSchema` before the first slice.
+Terminal controls are selected only after `pending_controls` and the send queue are empty. Each fragment retains the
+original stream ID, and empty fragments are omitted. The selector moves each accepted stream-0 builder's internal
+`ControlMessage` into its FIFO; `SendReadyCallQueue` stores only call IDs and membership bookkeeping.
+
+`OutboundMessageSelector::admit()` moves stream-0 messages into its control FIFO or routes call messages to their
+active state, then marks the call ready when appropriate. A message for a call ID whose state was already retired is
+debug-logged and discarded; admission does not recreate the state. Admission and
+`RecordBatchSendQueueInterface::enqueue_batch()` are infallible for Context-accepted messages.
+
+The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
+grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
+selector. `EventLoop` publishes that allowance to Context with the corresponding inbound message. It ignores credit
+for a retired call. `available_budget()` is an admission-accounting value, not a send-readiness test. The
+[data-stream rules](../protocol/low_level/data_stream.md#send-budget-and-resetrow_id) govern credit and the first
+batch; [stream management](stream_management.md) governs call identity.
+
+`CallOutboundState::next_message(max_frame_buffer_bytes)` makes every per-call message choice. It preserves FIFO
+order within each control queue and relies on `RecordBatchSendQueueInterface` to preserve logical batch order. It
+selects `pending_controls` before requesting a batch slice, then selects `terminal_controls` only when
+`send_queue.empty()` is true. One accepted composite builder may therefore produce multiple frames and peer-visible
+views without the call state tracking slice boundaries. These choices respect the
+[wire close rules](../protocol/low_level/protocol.md#close-semantics).
+
+`has_candidate()` means the state can produce a message now. It controls whether the selector places the call in the
+ready queue. A pending control or sendable batch makes it true; a terminal control does so only after the send queue
+is empty. New peer credit can make a blocked batch sendable. A credit-blocked batch alone does not make it true.
+`next_message()` calls the queue's `dequeue_slice()` only when selecting a batch; if that returns no slice, the state
+is not currently a candidate. `has_pending_work()` means the state still owns any unsent control or batch, including
+a credit-blocked batch. It is used by the selector's `CloseConnection` barrier, not for ready-queue scheduling. The
+two queries answer different questions: sendable now versus anything left to drain.
+
+Because pending controls take priority over batch slices within one call, a continuous stream of such controls can
+delay that call's batches. Other ready calls still receive their round-robin turns.
+
+`EventLoop` does not request another selection while an `ActiveTransmission` exists. It first completes that frame,
+then calls `OutboundMessageSelector::next()`. Therefore, when `send_queue.empty()` becomes true after selecting the
+last slice, the selector cannot select the following `CloseCall` until that slice's active transmission has
+completed. The selector does not need to observe or track active transmission state.
+
+### Choosing the next call
+
+The selector creates and owns each `CallOutboundStateInterface` through an injected factory. The production factory
+creates `CallOutboundState`; selector tests inject mock states. `register_call(stream_id)` creates a state for a
+nonzero call, and `retire_call(stream_id)` removes its ready entry and destroys the state. The factory closes over
+construction dependencies, so `EventLoop` neither creates nor receives a `CallOutboundState` reference.
+
+`SendReadyCallQueue` is a FIFO of IDs with at most one entry per call. Selector admission and credit delegation mark
+an affected call ready. `next(max_frame_buffer_bytes)` first selects the front stream-0 control, if one is eligible.
+Otherwise it pops call IDs until a state reports `has_candidate()`, invokes that state's
+`next_message(max_frame_buffer_bytes)`, and returns its `SelectedOutbound` variant. A call state returns only the
+`CallMessage` or `RecordBatchSlice` alternatives; the selector returns `ControlMessage` for stream-0 selections. It
+does not inspect call-control fragments or call `RecordBatchSendQueueInterface`. After a selected call message it
+requeues the call at the tail if its state still has a candidate. A state that returns no message because it is
+blocked is not requeued until new work or credit arrives. Each call receives one frame opportunity per visit, and a
+selection attempt examines no more call IDs than were ready when it began.
+
+The stream-0 FIFO has priority over ready calls, except that its front `CloseConnection` waits for all previously
+accepted call work. The selector checks `has_pending_work()` on its call states for that barrier and continues to
+serve ready calls while it waits. The event loop requests that selection only when the active transmission is
+complete. Sustained ordinary stream-0 traffic can delay calls.
+A call-7 batch B blocked on credit does not prevent that call's later independent `Reset` R from being selected by
+`CallOutboundState`; after credit arrives, B's next slice becomes selectable. If calls 7 and 9 remain ready, the
+selector alternates their IDs while stream 0 is empty. `ActiveTransmission` finishes each selected frame before the
+loop asks the selector for another message.
+
+The numbered [outbound data flow](event_loop_selector.mmd) shows one batch-send path. Its credit steps are optional;
+a blocked slice ends that selection attempt.
+
+![Outbound call selection data flow](event_loop_selector.svg)
+
+The [outbound call sequence](event_loop_selector_call_order.mmd) shows the same calls over time.
+
+![EventLoop, selector, and call-state call order](event_loop_selector_call_order.svg)
+
+The sketch shows the ownership and test seam. Concrete accepted builders transfer their internal message values to
+the selector or `CallOutboundState`. `CallMessage` fragments contain no record batch. Each per-call send queue is
+configured with its stream ID and includes that ID in every `RecordBatchSlice`; the selected slice carries the
+`RecordBatchWrapper` and group-end flag, while the queue retains byte accounting internally. The wrapper-based
+batch type follows the PR #130/#147 integration assumptions; omitted field accessors and constructors do not change
+these ownership boundaries.
+
+```cpp
+class CallMessageBuilderImpl {
+public:
+    CallMessage take_message() &&;
+};
+
+class OpeningCallMessageBuilderImpl {
+public:
+    CallMessage take_message() &&;
+};
+
+class ControlMessageBuilderImpl {
+public:
+    ControlMessage take_message() &&;
+};
+
+// CallMessage exposes move-out accessors for its fields; CallOutboundState chooses
+// which fields to place together in each control-only fragment.
+
+struct RecordBatchSlice {
+    std::uint64_t stream_id;
+    RecordBatchWrapper record_batch;
+    bool is_end_of_group;
+};
+
+class RecordBatchSendQueueInterface {
+public:
+    // Construct one send queue per call, configured with that call's stream ID.
+    explicit RecordBatchSendQueueInterface(std::uint64_t stream_id);
+    virtual void enqueue_batch(RecordBatchWrapper&& batch, std::uint64_t total_bytes,
+                               std::uint64_t consumed_budget, bool is_end_of_group) = 0;
+    virtual std::uint32_t add_send_budget(std::uint32_t bytes) noexcept = 0;
+    virtual std::optional<RecordBatchSlice> dequeue_slice(std::uint64_t max_frame_buffer_bytes) = 0;
+    virtual bool empty() const noexcept = 0;
+
+protected:
+    std::uint64_t stream_id_;
+};
+
+using SelectedOutbound = std::variant<ControlMessage, CallMessage, RecordBatchSlice>;
+
+class CallOutboundStateInterface {
+public:
+    virtual ~CallOutboundStateInterface() = default;
+    virtual void admit(OutboundMessage&& message) = 0;
+    virtual std::uint32_t add_peer_credit(std::uint32_t bytes) = 0;
+    virtual bool has_candidate() const noexcept = 0;
+    virtual bool has_pending_work() const noexcept = 0;
+    // Returns only CallMessage or RecordBatchSlice alternatives.
+    virtual std::optional<SelectedOutbound> next_message(std::uint64_t max_frame_buffer_bytes) = 0;
+};
+
+class CallOutboundState final : public CallOutboundStateInterface {
+public:
+    void admit(OutboundMessage&& message) override;
+    std::uint32_t add_peer_credit(std::uint32_t bytes) override;
+    bool has_candidate() const noexcept override;
+    bool has_pending_work() const noexcept override;
+    std::optional<SelectedOutbound> next_message(std::uint64_t max_frame_buffer_bytes) override;
+
+private:
+    std::unique_ptr<RecordBatchSendQueueInterface> send_queue_;
+    std::deque<CallMessage> pending_controls_;
+    std::deque<CallMessage> terminal_controls_;
+    // Outbound schema, readiness hint, and close state.
+};
+
+using CallOutboundStateFactory =
+    std::function<std::unique_ptr<CallOutboundStateInterface>(std::uint64_t stream_id)>;
+
+class OutboundMessageSelector {
+public:
+    explicit OutboundMessageSelector(CallOutboundStateFactory make_call_state);
+    void register_call(std::uint64_t stream_id);
+    void admit(OutboundMessage&& message);
+    std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes);
+    std::optional<SelectedOutbound> next(std::uint64_t max_frame_buffer_bytes);
+    void retire_call(std::uint64_t stream_id);
+
+private:
+    bool has_pending_call_work() const noexcept;
+    CallOutboundStateFactory make_call_state_;
+    std::unordered_map<std::uint64_t, std::unique_ptr<CallOutboundStateInterface>> calls_;
+    std::deque<ControlMessage> stream_zero_controls_;
+    SendReadyCallQueue ready_calls_;
+};
+
+class EventLoop {
+    OutboundMessageSelector selector_; // owns all outbound call and stream-0 state
+    // Encoder and ActiveTransmission.
+};
+```
+
+Selector tests provide a factory returning mock `CallOutboundStateInterface` objects to a real selector. They verify
+stream-0 priority, the `CloseConnection` barrier, round-robin order, duplicate-ready suppression, blocked candidates,
+retirement, and that `next_message()` is invoked only on the selected mock. Separate `CallOutboundState` tests use a
+stateful send-queue fake to check credit blocking, pending-control priority over batch slices, standalone
+schema-before-batch ordering, close-after-queue-drain behavior, splitting mixed `CallMessage` values, and move-only
+ownership of each control fragment and batch.
+
+### Close, failure, and ownership
+
+A verified peer `CloseCall` makes the selector retire that call's state, dropping its unsent controls and batches.
+Later credit for the retired ID is ignored and does not recreate it. A selected frame already owned by
+`ActiveTransmission` keeps its buffers until its write completes or the loop aborts.
+
+`CloseConnection` is the last accepted connection message. The selector makes it eligible only after its call states
+report no pending work. Because `EventLoop` asks for another selection only after the active transmission completes,
+the close cannot pass an active frame. While it waits, the selector continues to serve ready calls despite stream-0
+priority. On shutdown deadline expiry the loop releases the selector and active transmission without sending the
+close ahead of blocked work. Once the close frame completes, it sends no ordinary traffic.
+
+Conversion, slicing, or encoding failure latches the loop's first terminal error. The loop stops ordinary socket
+work and releases unselected controls, batches, and active owners. A selected message is not retried after an encoder
+failure because the connection is terminal; successful encoding transfers buffer ownership to
+`ActiveTransmission`.
+
+## A dispatch turn
+
+Descriptor tokens distinguish the socket, outbound notification, and shutdown notification. Registrations use
+level-triggered readiness. Tokens remain stable for the loop's lifetime; the scheduler removes registrations before
+releasing their descriptors. The loop retains the socket object until this removal, even after transport shutdown.
+
+A dispatch turn performs the following bounded phases:
+
+1. Consume the synchronized shutdown request and check expired deadlines. Record a fatal socket error before starting
+   ordinary work. A hangup flag alone still permits reading the remaining bytes to establish EOF or complete a close.
+2. Continue `IncrementalReceiver`. When a frame is complete, use `WireMessageDecoder` to verify it and plan inline
+   buffers; when those buffers are complete, use the decoder to construct and publish the inbound message. Apply its
+   verified credit through `OutboundMessageSelector` before publishing the Context-facing allowance.
+3. Drain outbound notifications, then admit queued call and stream-0 messages through `OutboundMessageSelector`.
+4. Continue `ActiveTransmission`. When it finishes, ask the selector for its next selected message, encode the
+   result, and begin its transmission.
+5. Recheck terminal state, queued work, pending writes, and deadlines, then expose the next descriptor interests.

@@ -1,0 +1,44 @@
+sequenceDiagram
+    participant L as EventLoop
+    participant S as OutboundMessageSelector
+    participant Z as Stream-0 control FIFO
+    participant A as CallOutboundStateInterface
+    participant Q as RecordBatchSendQueueInterface
+    participant R as SendReadyCallQueue
+    participant E as WireMessageEncoder
+    participant T as ActiveTransmission
+    L->>S: admit(outbound message)
+    S->>A: admit(outbound message)
+    opt message has a batch
+        A->>Q: enqueue_batch(wrapper, bytes, consumed)
+    end
+    S->>R: mark_ready(call_id)
+    opt verified peer credit arrives
+        L->>S: add_peer_credit(call_id, grant)
+        S->>A: add_peer_credit(grant)
+        A->>Q: add_send_budget(grant)
+        Q-->>A: context allowance
+        A-->>S: context allowance
+        S-->>L: context allowance
+    end
+    Note over L,T: Prior ActiveTransmission is complete
+    L->>S: next(max_frame_buffer_bytes)
+    S->>Z: check_front()
+    Z-->>S: no eligible stream-0 control
+    S->>R: pop_ready_call()
+    R-->>S: call_id
+    S->>A: has_candidate()
+    A-->>S: candidate now or blocked
+    S->>A: next_message(max_frame_buffer_bytes)
+    A->>Q: dequeue_slice(max_frame_buffer_bytes)
+    Q-->>A: row-aligned slice or blocked
+    A-->>S: SelectedOutbound or none
+    S-->>L: SelectedOutbound or none
+    opt selection returned
+        L->>E: encode(SelectedOutbound)
+        E-->>L: encoded transmission
+        L->>T: own and continue_write(socket)
+        T-->>L: pending or complete
+    end
+    Note over A,Q: CloseCall is eligible when the send queue is empty
+    Note over L,T: EventLoop selects again only after ActiveTransmission completes

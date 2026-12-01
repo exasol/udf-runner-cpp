@@ -1,0 +1,12 @@
+flowchart LR
+    C[Context] --> O[Outbound SPSC queue]
+    O --> L[EventLoop]
+    L --> S[OutboundMessageSelector]
+    S --> Z[Stream-0 control FIFO]
+    Z --> S
+    S --> A[CallOutboundStateInterface]
+    A --> S
+    S --> L
+    L --> E[WireMessageEncoder]
+    E --> T[ActiveTransmission]
+    T --> X[Socket]
