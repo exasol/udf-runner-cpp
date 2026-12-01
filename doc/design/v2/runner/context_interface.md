@@ -493,11 +493,9 @@ objects. The conceptual `data_schema` field contains the interface-level `DataSc
 an `ArrowSchemaPtr`. The conceptual `record_batch` field contains the interface-level `RecordBatch` value, whose
 `array` field is an `ArrowArrayWrapper`.
 
-`ArrowSchemaPtr` is a move-only `std::unique_ptr` with a deleter that calls the Arrow C Data Interface `release`
-callback when present. `ArrowArrayWrapper` is a move-only value that owns the C array and retains a
-`MessageBufferReleaser` when the allocator is not global; its destructor releases the array before dropping that
-reference. The [Arrow batch ownership design](arrow_batch_ownership.md) defines the wrapper and the optional Arrow C++
-bridge.
+`ArrowSchemaPtr` is a move-only `std::unique_ptr` with a release-aware deleter. The
+[Arrow batch ownership design](arrow_batch_ownership.md) defines `ArrowArrayWrapper`'s release and allocator lifetime
+contract and the optional Arrow C++ bridge.
 
 `DataSchema.schema` describes one direction of a call's data stream. It is sent once per direction, before or together
 with that direction's first `RecordBatch`. A later `RecordBatch` uses the previously announced schema and flags and
