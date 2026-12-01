@@ -7,7 +7,7 @@ This design describes how context-side batch admission and background-side peer 
 1. The **cross-thread outbound queue** carries each record batch, its serialized buffer size, and the context budget charged for it from the worker/context thread to the background I/O thread. It preserves FIFO order and transfers ownership. It does not own peer credit or debt.
 2. The **background per-call send queue** owns peer-granted credit, pending batches, and batch-level debt reconciliation. It is accessed by the background event-loop thread.
 
-The context passes each record batch to the background queue as received and computes its serialized buffer size by summing the buffers referenced by its columns. The queue uses that size for budget accounting and returns a batch when it is ready to send. This PR does not split batches into rows or frames.
+The context passes each record batch to the background queue as received. It supplies the serialized buffer size and serialized buffer bytes per row. The queue uses the total for budget accounting and returns zero-copy, row-aligned slices. Its default slice target is 4 MiB and callers can configure it through the queue constructor. A row larger than the target is indivisible and may be emitted alone as an oversized slice.
 
 **Budget and batch flow across the queues:**
 
@@ -26,7 +26,7 @@ sequenceDiagram
     C->>X: batch + size + budget consumed
     X->>B: dequeue outbound message
     B->>S: enqueue batch + size + reported consumption
-    S->>B: batch when ready
+    S->>B: row slice when ready
     B->>P: batch payload
 ```
 
@@ -36,7 +36,7 @@ The context measures the batch size in bytes and consumes that size from its acc
 
 Let `A` be the context's budget immediately before sending, `C` the amount it reports consumed, and `B` the serialized buffer size it reports. The context reports `C = min(A, B)` and retains `A - C` as its budget.
 
-The send queue records `max(0, B - C)` as batch-level debt. Peer credit pays queued debt in FIFO order. The queue makes a later batch available when its debt reaches zero; it does not emit a partial batch while debt remains. Any credit left after paying debt becomes context admission budget.
+The send queue records `max(0, B - C)` as batch-level debt. Peer credit pays queued debt in FIFO order. It emits row-aligned slices up to the configured slice target and available batch budget, including a single row that is itself larger than either limit. Credit left after paying queued debt becomes context admission budget. The end-of-group marker is set only on the final slice of a logical batch.
 
 The first logical batch in a direction retains the protocol's existing no-credit exception and does not create debt. Empty batches have a zero buffer size and consume no byte credit.
 
@@ -74,10 +74,10 @@ stateDiagram-v2
 
 ## Queue interface sketch
 
-The send queue receives the measured size from the context, retains batches, and returns each batch after its debt is paid. Frame sizing and row-aligned slicing are not part of this interface.
+The send queue receives measured total and per-row sizes from the context, retains batches, and returns zero-copy row-aligned slices. The constructor configures the maximum target size for each slice; the default is 4 MiB.
 
 ```cpp
-struct RecordBatchSendQueueEntry
+struct RecordBatchSlice
 {
     std::shared_ptr<const arrow::RecordBatch> record_batch;
     std::uint64_t buffer_bytes{};
@@ -87,15 +87,23 @@ struct RecordBatchSendQueueEntry
 class RecordBatchSendQueueInterface
 {
 public:
-    virtual arrow::Status enqueue_batch(
+    virtual void enqueue_batch(
         const std::shared_ptr<const arrow::RecordBatch>& record_batch,
         std::uint64_t serialized_buffer_bytes,
         std::uint64_t consumed_budget_bytes,
+        std::span<const std::uint64_t> row_buffer_bytes,
         bool is_end_of_group) = 0;
 
     virtual std::uint32_t add_send_budget(std::uint32_t budget_bytes) noexcept = 0;
-    virtual std::optional<RecordBatchSendQueueEntry> dequeue_batch() = 0;
+    virtual std::optional<RecordBatchSlice> dequeue_slice() = 0;
     virtual bool empty() const noexcept = 0;
     virtual std::uint64_t available_budget() const noexcept = 0;
+};
+
+class RecordBatchSendQueueImpl
+{
+public:
+    explicit RecordBatchSendQueueImpl(
+        std::uint64_t slice_size_bytes = 4U * 1024U * 1024U);
 };
 ```

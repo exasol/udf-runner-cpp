@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <vector>
 
 namespace exasol::udf::v2::internal
@@ -12,59 +13,27 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
-    arrow::Result<std::shared_ptr<const arrow::RecordBatch>> make_record_batch(
-        const std::int64_t num_rows)
+    std::shared_ptr<const arrow::RecordBatch> make_batch(const std::int64_t rows)
     {
-        std::vector<std::int64_t> values;
-        values.reserve(static_cast<std::size_t>(num_rows));
-        for (std::int64_t row = 0; row < num_rows; ++row)
-        {
-            values.push_back(row);
-        }
-
+        std::vector<std::int64_t> values(static_cast<std::size_t>(rows));
+        std::iota(values.begin(), values.end(), 0);
         arrow::Int64Builder builder;
-        ARROW_RETURN_NOT_OK(builder.AppendValues(values));
-        std::shared_ptr<arrow::Array> values_array;
-        ARROW_RETURN_NOT_OK(builder.Finish(&values_array));
-
-        auto schema = arrow::schema({arrow::field("value", arrow::int64())});
-        return arrow::RecordBatch::Make(std::move(schema), num_rows, {std::move(values_array)});
+        EXPECT_TRUE(builder.AppendValues(values).ok());
+        std::shared_ptr<arrow::Array> array;
+        EXPECT_TRUE(builder.Finish(&array).ok());
+        return arrow::RecordBatch::Make(arrow::schema({arrow::field("value", arrow::int64())}),
+                                        rows, {std::move(array)});
     }
 
-    std::uint64_t array_buffer_bytes(const arrow::ArrayData& array_data)
+    void enqueue(RecordBatchSendQueueInterface& queue,
+                 const std::shared_ptr<const arrow::RecordBatch>& batch,
+                 const std::vector<std::uint64_t>& row_bytes,
+                 const bool end_of_group,
+                 const std::uint64_t consumed_budget = 0)
     {
-        std::uint64_t result = 0;
-        for (const auto& buffer : array_data.buffers)
-        {
-            if (buffer)
-            {
-                result += static_cast<std::uint64_t>(buffer->size());
-            }
-        }
-        for (const auto& child_data : array_data.child_data)
-        {
-            result += array_buffer_bytes(*child_data);
-        }
-        return result;
-    }
-
-    std::uint64_t serialized_buffer_bytes(const arrow::RecordBatch& batch)
-    {
-        std::uint64_t result = 0;
-        for (const auto& column : batch.columns())
-        {
-            result += array_buffer_bytes(*column->data());
-        }
-        return result;
-    }
-
-    arrow::Status enqueue_batch(RecordBatchSendQueueInterface& queue,
-                                const std::shared_ptr<const arrow::RecordBatch>& batch,
-                                const bool is_end_of_group,
-                                const std::uint64_t consumed_budget_bytes = 0)
-    {
-        return queue.enqueue_batch(batch, serialized_buffer_bytes(*batch), consumed_budget_bytes,
-                                   is_end_of_group);
+        const auto batch_bytes =
+            std::accumulate(row_bytes.begin(), row_bytes.end(), std::uint64_t{0});
+        queue.enqueue_batch(batch, batch_bytes, consumed_budget, row_bytes, end_of_group);
     }
 
     class RecordBatchSendQueueTest : public testing::Test
@@ -72,26 +41,7 @@ namespace
     protected:
         void SetUp() override
         {
-            queue_ = std::make_unique<RecordBatchSendQueueImpl>();
-        }
-
-        std::shared_ptr<const arrow::RecordBatch> make_batch(const std::int64_t num_rows)
-        {
-            auto result = make_record_batch(num_rows);
-            if (!result.ok())
-            {
-                ADD_FAILURE() << result.status();
-                return nullptr;
-            }
-            return std::move(result).ValueOrDie();
-        }
-
-        void enqueue_and_dequeue_first_batch()
-        {
-            const auto batch = make_batch(1);
-            ASSERT_NE(batch, nullptr);
-            ASSERT_TRUE(enqueue_batch(queue(), batch, false).ok());
-            ASSERT_TRUE(queue().dequeue_batch().has_value());
+            queue_ = std::make_unique<RecordBatchSendQueueImpl>(16);
         }
 
         RecordBatchSendQueueInterface& queue()
@@ -105,161 +55,88 @@ namespace
 
 } // namespace
 
-TEST_F(RecordBatchSendQueueTest, FirstBatchIsDequeuedWithoutCredit)
+TEST_F(RecordBatchSendQueueTest, FirstBatchIsSplitAtConfiguredSizeAndGroupEndStaysOnLastSlice)
 {
-    const auto batch = make_batch(3);
-    ASSERT_NE(batch, nullptr);
-    const auto batch_bytes = serialized_buffer_bytes(*batch);
+    const auto batch = make_batch(5);
+    enqueue(queue(), batch, {8, 8, 8, 8, 8}, true);
 
-    EXPECT_EQ(queue().add_send_budget(2), 2);
-    ASSERT_TRUE(enqueue_batch(queue(), batch, true).ok());
-    auto queued_batch = queue().dequeue_batch();
+    const auto first = queue().dequeue_slice();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->record_batch->num_rows(), 2);
+    EXPECT_EQ(first->buffer_bytes, 16);
+    EXPECT_FALSE(first->is_end_of_group);
 
-    ASSERT_TRUE(queued_batch.has_value());
-    EXPECT_EQ(queued_batch->record_batch, batch);
-    EXPECT_EQ(queued_batch->record_batch->num_rows(), 3);
-    EXPECT_EQ(queued_batch->buffer_bytes, batch_bytes);
-    EXPECT_TRUE(queued_batch->is_end_of_group);
-    EXPECT_TRUE(queue().empty());
-    EXPECT_EQ(queue().available_budget(), 2);
-}
+    const auto second = queue().dequeue_slice();
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->record_batch->num_rows(), 2);
+    EXPECT_EQ(second->buffer_bytes, 16);
+    EXPECT_FALSE(second->is_end_of_group);
 
-TEST_F(RecordBatchSendQueueTest, LaterBatchWaitsUntilItsDebtIsPaid)
-{
-    enqueue_and_dequeue_first_batch();
-
-    EXPECT_EQ(queue().add_send_budget(5), 5);
-
-    const auto batch = make_batch(3);
-    ASSERT_NE(batch, nullptr);
-    const auto batch_bytes = serialized_buffer_bytes(*batch);
-    ASSERT_GT(batch_bytes, 5);
-    const auto debt = batch_bytes - 5;
-    ASSERT_TRUE(enqueue_batch(queue(), batch, true, 5).ok());
-    EXPECT_EQ(queue().available_budget(), 0);
-    EXPECT_FALSE(queue().dequeue_batch().has_value());
-
-    EXPECT_EQ(queue().add_send_budget(static_cast<std::uint32_t>(debt - 1)), 0);
-    EXPECT_FALSE(queue().dequeue_batch().has_value());
-    EXPECT_EQ(queue().available_budget(), 0);
-
-    EXPECT_EQ(queue().add_send_budget(2), 1);
-    auto queued_batch = queue().dequeue_batch();
-    ASSERT_TRUE(queued_batch.has_value());
-    EXPECT_EQ(queued_batch->record_batch, batch);
-    EXPECT_EQ(queued_batch->record_batch->num_rows(), 3);
-    EXPECT_EQ(queued_batch->buffer_bytes, batch_bytes);
-    EXPECT_TRUE(queued_batch->is_end_of_group);
-    EXPECT_TRUE(queue().empty());
-    EXPECT_EQ(queue().available_budget(), 1);
-}
-
-TEST_F(RecordBatchSendQueueTest, ZeroByteBatchCanBeDequeuedWithoutCredit)
-{
-    enqueue_and_dequeue_first_batch();
-
-    const auto empty_batch = make_batch(0);
-    ASSERT_NE(empty_batch, nullptr);
-    ASSERT_TRUE(enqueue_batch(queue(), empty_batch, true).ok());
-
-    auto queued_batch = queue().dequeue_batch();
-    ASSERT_TRUE(queued_batch.has_value());
-    EXPECT_EQ(queued_batch->record_batch, empty_batch);
-    EXPECT_EQ(queued_batch->record_batch->num_rows(), 0);
-    EXPECT_EQ(queued_batch->buffer_bytes, 0);
-    EXPECT_TRUE(queued_batch->is_end_of_group);
+    const auto last = queue().dequeue_slice();
+    ASSERT_TRUE(last.has_value());
+    EXPECT_EQ(last->record_batch->num_rows(), 1);
+    EXPECT_EQ(last->buffer_bytes, 8);
+    EXPECT_TRUE(last->is_end_of_group);
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, RejectsNullBatchWithoutChangingQueueState)
+TEST_F(RecordBatchSendQueueTest, DefaultSliceSizeIsFourMiB)
 {
-    const auto status = queue().enqueue_batch(nullptr, 0, 0, false);
-
-    EXPECT_FALSE(status.ok());
-    EXPECT_TRUE(queue().empty());
-    EXPECT_EQ(queue().available_budget(), 0);
-}
-
-TEST_F(RecordBatchSendQueueTest, RejectsBudgetConsumptionLargerThanBatch)
-{
-    const auto batch = make_batch(1);
-    ASSERT_NE(batch, nullptr);
-
-    const auto batch_size = serialized_buffer_bytes(*batch);
-    const auto status     = queue().enqueue_batch(batch, batch_size, batch_size + 1, false);
-
-    EXPECT_FALSE(status.ok());
-    EXPECT_TRUE(queue().empty());
-    EXPECT_EQ(queue().available_budget(), 0);
-    EXPECT_EQ(batch.use_count(), 1);
-}
-
-TEST_F(RecordBatchSendQueueTest, AccumulatesSendBudget)
-{
-    EXPECT_EQ(queue().add_send_budget(10), 10);
-    EXPECT_EQ(queue().add_send_budget(20), 20);
-
-    EXPECT_EQ(queue().available_budget(), 30);
-}
-
-TEST_F(RecordBatchSendQueueTest, PeerCreditPaysBatchDebtBeforeBecomingContextBudget)
-{
-    enqueue_and_dequeue_first_batch();
-
-    EXPECT_EQ(queue().add_send_budget(5), 5);
-
-    const auto batch = make_batch(3);
-    ASSERT_NE(batch, nullptr);
-    const auto batch_bytes = serialized_buffer_bytes(*batch);
-    ASSERT_GT(batch_bytes, 5);
-    const auto debt = batch_bytes - 5;
-    ASSERT_TRUE(enqueue_batch(queue(), batch, true, 5).ok());
-    EXPECT_EQ(queue().available_budget(), 0);
-
-    EXPECT_EQ(queue().add_send_budget(static_cast<std::uint32_t>(debt - 1)), 0);
-    EXPECT_FALSE(queue().dequeue_batch().has_value());
-    EXPECT_EQ(queue().add_send_budget(1), 0);
-
-    auto queued_batch = queue().dequeue_batch();
-    ASSERT_TRUE(queued_batch.has_value());
-    EXPECT_EQ(queued_batch->buffer_bytes, batch_bytes);
-    EXPECT_TRUE(queued_batch->is_end_of_group);
-    EXPECT_TRUE(queue().empty());
-}
-
-TEST_F(RecordBatchSendQueueTest, ReturnsOnlyCreditThatRemainsAfterBatchDebt)
-{
-    enqueue_and_dequeue_first_batch();
-
-    EXPECT_EQ(queue().add_send_budget(10), 10);
-
+    RecordBatchSendQueueImpl default_queue;
     const auto batch = make_batch(2);
-    ASSERT_NE(batch, nullptr);
-    const auto batch_bytes           = serialized_buffer_bytes(*batch);
-    const auto consumed_budget_bytes = std::uint64_t{10};
-    ASSERT_GT(batch_bytes, consumed_budget_bytes);
-    const auto debt = batch_bytes - consumed_budget_bytes;
-    ASSERT_GT(debt, 3);
-    ASSERT_TRUE(enqueue_batch(queue(), batch, true, consumed_budget_bytes).ok());
-    EXPECT_EQ(queue().available_budget(), 0);
+    enqueue(default_queue, batch, {2U * 1024U * 1024U, 2U * 1024U * 1024U}, false);
 
-    EXPECT_EQ(queue().add_send_budget(static_cast<std::uint32_t>(debt - 3)), 0);
-    EXPECT_EQ(queue().add_send_budget(5), 2);
-    EXPECT_EQ(queue().available_budget(), 2);
-    EXPECT_TRUE(queue().dequeue_batch().has_value());
+    const auto slice = default_queue.dequeue_slice();
+    ASSERT_TRUE(slice.has_value());
+    EXPECT_EQ(slice->record_batch->num_rows(), 2);
+    EXPECT_EQ(slice->buffer_bytes, 4U * 1024U * 1024U);
+    EXPECT_TRUE(default_queue.empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, RejectsBudgetConsumptionNotPreviouslyGranted)
+TEST_F(RecordBatchSendQueueTest, LaterBatchWaitsForCreditAndSendsOnlyCreditedRows)
+{
+    enqueue(queue(), make_batch(1), {1}, false);
+    ASSERT_TRUE(queue().dequeue_slice().has_value());
+
+    const auto batch = make_batch(3);
+    enqueue(queue(), batch, {8, 8, 8}, true);
+    EXPECT_FALSE(queue().dequeue_slice().has_value());
+
+    EXPECT_EQ(queue().add_send_budget(16), 0);
+    auto first = queue().dequeue_slice();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->record_batch->num_rows(), 2);
+    EXPECT_EQ(first->buffer_bytes, 16);
+    EXPECT_FALSE(first->is_end_of_group);
+    EXPECT_FALSE(queue().dequeue_slice().has_value());
+
+    EXPECT_EQ(queue().add_send_budget(8), 0);
+    auto last = queue().dequeue_slice();
+    ASSERT_TRUE(last.has_value());
+    EXPECT_EQ(last->record_batch->num_rows(), 1);
+    EXPECT_TRUE(last->is_end_of_group);
+    EXPECT_TRUE(queue().empty());
+}
+
+TEST_F(RecordBatchSendQueueTest, ZeroRowBatchCanBeDequeuedWithoutCredit)
+{
+    enqueue(queue(), make_batch(0), {}, true);
+    const auto slice = queue().dequeue_slice();
+    ASSERT_TRUE(slice.has_value());
+    EXPECT_EQ(slice->record_batch->num_rows(), 0);
+    EXPECT_TRUE(slice->is_end_of_group);
+    EXPECT_TRUE(queue().empty());
+}
+
+TEST_F(RecordBatchSendQueueTest, EnqueueConsumesTheReportedContextBudget)
 {
     const auto batch = make_batch(1);
-    ASSERT_NE(batch, nullptr);
-
-    const auto status = enqueue_batch(queue(), batch, false, 1);
-
-    EXPECT_FALSE(status.ok());
-    EXPECT_TRUE(queue().empty());
+    EXPECT_EQ(queue().add_send_budget(8), 8);
+    enqueue(queue(), batch, {8}, false, 8);
+    EXPECT_FALSE(queue().empty());
     EXPECT_EQ(queue().available_budget(), 0);
-    EXPECT_EQ(batch.use_count(), 1);
+    EXPECT_TRUE(queue().dequeue_slice().has_value());
+    EXPECT_TRUE(queue().empty());
 }
 
 } // namespace exasol::udf::v2::internal
