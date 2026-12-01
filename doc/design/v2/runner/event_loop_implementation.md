@@ -37,7 +37,7 @@ the encoder and decoder handle wire conversion without doing socket I/O:
 | --- | --- | --- |
 | `OutboundMessageSelector` | Prioritizes stream 0, then chooses a ready call and delegates its message choice through `CallOutboundStateInterface` | Stream-0 control FIFO, `SendReadyCallQueue`, and per-call interface objects |
 | `CallOutboundState` | Chooses the next control message or batch slice for one call | Outbound schema, pending controls, and one `RecordBatchSendQueueInterface` |
-| `WireMessageEncoder` | Converts a message builder or selected batch slice into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
+| `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
 | `IncrementalReceiver` | Continues a partially received wire message | Prefix/frame/buffer cursor, allocator, decode plan, and unpublished inline buffers |
 | `WireMessageDecoder` | Verifies a complete frame, plans its inline buffers, and converts the complete input into an inbound message | Temporary conversion state; transfers verified frame and buffer ownership to the inbound message |
@@ -98,8 +98,10 @@ credit.
 `EventLoop` owns `OutboundMessageSelector`. The selector owns the stream-0 control FIFO and one
 `CallOutboundStateInterface` object for each active nonzero call; it hides both from `EventLoop`. For a nonzero
 stream, its selection algorithm chooses a ready call ID and that call's state chooses its message. The selector
-returns only the resulting `SelectedOutbound` to `EventLoop`, which passes it to `WireMessageEncoder` and owns the
-resulting `ActiveTransmission`. The loop finishes that transmission before selecting again.
+returns a `SelectedOutbound` variant containing a `ControlMessage`, `CallMessage`, or `RecordBatchSlice` to
+`EventLoop`, which passes it to `WireMessageEncoder` and owns the resulting `ActiveTransmission`. The loop finishes
+that transmission before selecting again. Each alternative carries its stream ID, including the per-call queue's
+ID on `RecordBatchSlice`.
 
 ### CallOutboundState
 
@@ -140,13 +142,13 @@ CallOutboundState::admit(accepted_builder, batch_metadata):
 `pending_controls` and `terminal_controls` are separate `std::deque<CallMessage>` queues. Every pending control is
 selected before the next batch slice; this naturally places `OpenCall` and `DataSchema` before the first slice.
 Terminal controls are selected only after `pending_controls` and the send queue are empty. Each fragment retains the
-original stream ID, and empty fragments are omitted. The selector's stream-0 FIFO owns its control builders until
-selected; `SendReadyCallQueue` stores only call IDs and membership bookkeeping.
+original stream ID, and empty fragments are omitted. The selector moves each accepted stream-0 builder's internal
+`ControlMessage` into its FIFO; `SendReadyCallQueue` stores only call IDs and membership bookkeeping.
 
-`OutboundMessageSelector::admit()` stores stream-0 controls or routes call messages to their active state, then marks
-the call ready when appropriate. A message for a call ID whose state was already retired is debug-logged and
-discarded; admission does not recreate the state. Admission and `RecordBatchSendQueueInterface::enqueue_batch()` are
-infallible for Context-accepted messages.
+`OutboundMessageSelector::admit()` moves stream-0 messages into its control FIFO or routes call messages to their
+active state, then marks the call ready when appropriate. A message for a call ID whose state was already retired is
+debug-logged and discarded; admission does not recreate the state. Admission and
+`RecordBatchSendQueueInterface::enqueue_batch()` are infallible for Context-accepted messages.
 
 The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
 grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
@@ -188,11 +190,12 @@ construction dependencies, so `EventLoop` neither creates nor receives a `CallOu
 `SendReadyCallQueue` is a FIFO of IDs with at most one entry per call. Selector admission and credit delegation mark
 an affected call ready. `next(max_frame_buffer_bytes)` first selects the front stream-0 control, if one is eligible.
 Otherwise it pops call IDs until a state reports `has_candidate()`, invokes that state's
-`next_message(max_frame_buffer_bytes)`, and returns its result. It does not inspect call-control fragments or call
-`RecordBatchSendQueueInterface`. After a selected call message it requeues the call at the tail if its state still
-has a candidate. A state that returns no message because it is blocked is not requeued until new work or credit
-arrives. Each call receives one frame opportunity per visit, and a selection attempt examines no more call IDs than
-were ready when it began.
+`next_message(max_frame_buffer_bytes)`, and returns its `SelectedOutbound` variant. A call state returns only the
+`CallMessage` or `RecordBatchSlice` alternatives; the selector returns `ControlMessage` for stream-0 selections. It
+does not inspect call-control fragments or call `RecordBatchSendQueueInterface`. After a selected call message it
+requeues the call at the tail if its state still has a candidate. A state that returns no message because it is
+blocked is not requeued until new work or credit arrives. Each call receives one frame opportunity per visit, and a
+selection attempt examines no more call IDs than were ready when it began.
 
 The stream-0 FIFO has priority over ready calls, except that its front `CloseConnection` waits for all previously
 accepted call work. The selector checks `has_pending_work()` on its call states for that barrier and continues to
@@ -212,12 +215,12 @@ The [outbound call sequence](event_loop_selector_call_order.mmd) shows the same 
 
 ![EventLoop, selector, and call-state call order](event_loop_selector_call_order.svg)
 
-The sketch shows the ownership and test seam. A concrete accepted builder transfers its internal move-only
-`CallMessage` to `CallOutboundState`; the state moves individual fields into control-only `CallMessage` fragments
-and extracts the batch. The fragments contain no record batch. `RecordBatchSlice` is the send queue's slice result: a
-`RecordBatchWrapper`, serialized buffer byte count, and group-end flag. The wrapper-based batch type follows the PR
-#130/#147 integration assumptions; omitted field accessors and constructors do not change these ownership
-boundaries.
+The sketch shows the ownership and test seam. Concrete accepted builders transfer their internal message values to
+the selector or `CallOutboundState`. `CallMessage` fragments contain no record batch. Each per-call send queue is
+configured with its stream ID and includes that ID in every `RecordBatchSlice`; the selected slice carries the
+`RecordBatchWrapper` and group-end flag, while the queue retains byte accounting internally. The wrapper-based
+batch type follows the PR #130/#147 integration assumptions; omitted field accessors and constructors do not change
+these ownership boundaries.
 
 ```cpp
 class CallMessageBuilderImpl {
@@ -230,29 +233,35 @@ public:
     CallMessage take_message() &&;
 };
 
+class ControlMessageBuilderImpl {
+public:
+    ControlMessage take_message() &&;
+};
+
 // CallMessage exposes move-out accessors for its fields; CallOutboundState chooses
 // which fields to place together in each control-only fragment.
 
 struct RecordBatchSlice {
+    std::uint64_t stream_id;
     RecordBatchWrapper record_batch;
-    std::uint64_t buffer_bytes;
     bool is_end_of_group;
 };
 
 class RecordBatchSendQueueInterface {
 public:
+    // Construct one send queue per call, configured with that call's stream ID.
+    explicit RecordBatchSendQueueInterface(std::uint64_t stream_id);
     virtual void enqueue_batch(RecordBatchWrapper&& batch, std::uint64_t total_bytes,
                                std::uint64_t consumed_budget, bool is_end_of_group) = 0;
     virtual std::uint32_t add_send_budget(std::uint32_t bytes) noexcept = 0;
     virtual std::optional<RecordBatchSlice> dequeue_slice(std::uint64_t max_frame_buffer_bytes) = 0;
     virtual bool empty() const noexcept = 0;
+
+protected:
+    std::uint64_t stream_id_;
 };
 
-struct SelectedOutbound {
-    std::uint64_t stream_id;
-    std::optional<CallMessage> control;
-    std::optional<RecordBatchSlice> batch;
-};
+using SelectedOutbound = std::variant<ControlMessage, CallMessage, RecordBatchSlice>;
 
 class CallOutboundStateInterface {
 public:
@@ -261,6 +270,7 @@ public:
     virtual std::uint32_t add_peer_credit(std::uint32_t bytes) = 0;
     virtual bool has_candidate() const noexcept = 0;
     virtual bool has_pending_work() const noexcept = 0;
+    // Returns only CallMessage or RecordBatchSlice alternatives.
     virtual std::optional<SelectedOutbound> next_message(std::uint64_t max_frame_buffer_bytes) = 0;
 };
 
@@ -295,7 +305,7 @@ private:
     bool has_pending_call_work() const noexcept;
     CallOutboundStateFactory make_call_state_;
     std::unordered_map<std::uint64_t, std::unique_ptr<CallOutboundStateInterface>> calls_;
-    std::deque<std::unique_ptr<interface::ControlMessageBuilder>> stream_zero_controls_;
+    std::deque<ControlMessage> stream_zero_controls_;
     SendReadyCallQueue ready_calls_;
 };
 
