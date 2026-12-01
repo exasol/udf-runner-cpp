@@ -82,7 +82,6 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
         const auto is_end_of_group    = pending_batch.is_end_of_group;
         pending_batches_.pop_front();
         return RecordBatchSlice{.record_batch    = record_batch_slice,
-                                .buffer_bytes    = 0,
                                 .is_end_of_group = is_end_of_group};
     }
 
@@ -139,7 +138,6 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
     }
 
     return RecordBatchSlice{.record_batch    = std::move(record_batch_slice),
-                            .buffer_bytes    = slice_buffer_bytes,
                             .is_end_of_group = is_end_of_group};
 }
 

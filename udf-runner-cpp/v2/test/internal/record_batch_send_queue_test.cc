@@ -63,19 +63,16 @@ TEST_F(RecordBatchSendQueueTest, FirstBatchIsSplitAtConfiguredSizeAndGroupEndSta
     const auto first = queue().dequeue_slice();
     ASSERT_TRUE(first.has_value());
     EXPECT_EQ(first->record_batch->num_rows(), 2);
-    EXPECT_EQ(first->buffer_bytes, 16);
     EXPECT_FALSE(first->is_end_of_group);
 
     const auto second = queue().dequeue_slice();
     ASSERT_TRUE(second.has_value());
     EXPECT_EQ(second->record_batch->num_rows(), 2);
-    EXPECT_EQ(second->buffer_bytes, 16);
     EXPECT_FALSE(second->is_end_of_group);
 
     const auto last = queue().dequeue_slice();
     ASSERT_TRUE(last.has_value());
     EXPECT_EQ(last->record_batch->num_rows(), 1);
-    EXPECT_EQ(last->buffer_bytes, 8);
     EXPECT_TRUE(last->is_end_of_group);
     EXPECT_TRUE(queue().empty());
 }
@@ -89,7 +86,6 @@ TEST_F(RecordBatchSendQueueTest, DefaultSliceSizeIsFourMiB)
     const auto slice = default_queue.dequeue_slice();
     ASSERT_TRUE(slice.has_value());
     EXPECT_EQ(slice->record_batch->num_rows(), 2);
-    EXPECT_EQ(slice->buffer_bytes, 4U * 1024U * 1024U);
     EXPECT_TRUE(default_queue.empty());
 }
 
@@ -106,7 +102,6 @@ TEST_F(RecordBatchSendQueueTest, LaterBatchWaitsForCreditAndSendsOnlyCreditedRow
     auto first = queue().dequeue_slice();
     ASSERT_TRUE(first.has_value());
     EXPECT_EQ(first->record_batch->num_rows(), 2);
-    EXPECT_EQ(first->buffer_bytes, 16);
     EXPECT_FALSE(first->is_end_of_group);
     EXPECT_FALSE(queue().dequeue_slice().has_value());
 

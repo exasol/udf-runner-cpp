@@ -13,7 +13,6 @@ namespace exasol::udf::v2::internal
 struct RecordBatchSlice
 {
     std::shared_ptr<const arrow::RecordBatch> record_batch;
-    std::uint64_t buffer_bytes{};
     bool is_end_of_group{};
 };
 

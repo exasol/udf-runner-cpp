@@ -80,7 +80,6 @@ The send queue receives measured total and per-row sizes from the context, retai
 struct RecordBatchSlice
 {
     std::shared_ptr<const arrow::RecordBatch> record_batch;
-    std::uint64_t buffer_bytes{};
     bool is_end_of_group{};
 };
 
