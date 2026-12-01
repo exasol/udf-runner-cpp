@@ -109,22 +109,39 @@ state. The send queue owns the pending batches and all slicing progress. The sel
 or make per-call control-versus-batch choices.
 
 The selector stores an accepted stream-0 builder in its own FIFO. It routes an accepted call builder by its bound
-stream ID to that call's state. The [call-message admission activity](event_loop_call_admission.mmd) shows how
-`CallOutboundState` moves the internal `CallMessage` value out of the accepted concrete builder, partitions its
-control fields, and enqueues an optional batch. The concrete opening and ordinary call builder implementations
-provide the internal `take_message() &&` operation; worker-facing builder interfaces do not change. The send queue
-owns peer credit, batch debt, the first-batch credit exemption, all batch slicing progress, and row-aligned slicing;
-it computes row sizes when selecting a slice, as assumed from
+stream ID to that call's state. The concrete opening and ordinary call builder implementations provide the internal
+`take_message() &&` operation; worker-facing builder interfaces do not change. The send queue owns peer credit, batch
+debt, the first-batch credit exemption, all batch slicing progress, and row-aligned slicing; it computes row sizes
+when selecting a slice, as assumed from
 [PR #130](https://github.com/exasol/udf-runner-cpp/pull/130). The wrappers retain their buffer releaser through
 queueing, encoding, and partial writes.
 
-![CallOutboundState admission activity](event_loop_call_admission.svg)
+`CallOutboundState::admit()` moves the built message into scheduler-owned state. It divides control fields by their
+send eligibility and transfers the optional record batch to `RecordBatchSendQueueInterface`:
 
-[Mermaid source](event_loop_call_admission.mmd)
+```text
+CallOutboundState::admit(accepted_builder, batch_metadata):
+    message = move accepted_builder.take_message()
+    parts = split message into pending controls, terminal controls, state updates, and optional batch:
+        pending_controls: OpenCall, DataSchema, Payloads, Reset,
+                          next_send_budget_in_bytes, nonterminal Error
+        terminal_controls: CloseCall with terminal Error
 
-Each nonempty control fragment retains the original stream ID and enters `pending_controls` in eligibility order.
-The selector's stream-0 FIFO owns its control builders until selected; `SendReadyCallQueue` stores only call IDs and
-membership bookkeeping.
+    if parts.batch exists:
+        wrapped_batch = RecordBatchWrapper(move parts.batch)
+        send_queue.enqueue_batch(wrapped_batch, batch_metadata.total_bytes,
+                                 batch_metadata.consumed_budget,
+                                 batch_metadata.is_end_of_group)
+
+    update outbound schema and local close state from parts.state_updates
+    append each nonempty fragment to its FIFO, preserving admission order
+```
+
+`pending_controls` and `terminal_controls` are separate `std::deque<CallMessage>` queues. Every pending control is
+selected before the next batch slice; this naturally places `OpenCall` and `DataSchema` before the first slice.
+Terminal controls are selected only after `pending_controls` and the send queue are empty. Each fragment retains the
+original stream ID, and empty fragments are omitted. The selector's stream-0 FIFO owns its control builders until
+selected; `SendReadyCallQueue` stores only call IDs and membership bookkeeping.
 
 `OutboundMessageSelector::admit()` stores stream-0 controls or routes call messages to their active state, then marks
 the call ready when appropriate. A message for a call ID whose state was already retired is debug-logged and
@@ -139,19 +156,22 @@ for a retired call. `available_budget()` is an admission-accounting value, not a
 batch; [stream management](stream_management.md) governs call identity.
 
 `CallOutboundState::next_message(max_frame_buffer_bytes)` makes every per-call message choice. It preserves FIFO
-order among eligibility-ordered control fragments and relies on `RecordBatchSendQueueInterface` to preserve logical
-batch order. The control fragment eligibility shown in the admission activity lets independent fields pass unsent
-batch slices while keeping `CloseCall` behind them until `send_queue.empty()` is true. One accepted composite
-builder may therefore produce multiple frames and peer-visible views without the call state tracking slice
-boundaries. These choices respect the [wire close rules](../protocol/low_level/protocol.md#close-semantics).
+order within each control queue and relies on `RecordBatchSendQueueInterface` to preserve logical batch order. It
+selects `pending_controls` before requesting a batch slice, then selects `terminal_controls` only when
+`send_queue.empty()` is true. One accepted composite builder may therefore produce multiple frames and peer-visible
+views without the call state tracking slice boundaries. These choices respect the
+[wire close rules](../protocol/low_level/protocol.md#close-semantics).
 
 `has_candidate()` means the state can produce a message now. It controls whether the selector places the call in the
-ready queue. Admission, an independent control, or new peer credit can make it true. A credit-blocked batch alone
-does not make it true. `next_message()` calls the queue's `dequeue_slice()` only when selecting a batch; if that
-returns no slice, the state is not currently a candidate. `has_pending_work()` means the state still owns any
-unsent control or batch, including a credit-blocked batch. It is used by the selector's `CloseConnection` barrier,
-not for ready-queue scheduling. The two queries answer different questions: sendable now versus anything left to
-drain.
+ready queue. A pending control or sendable batch makes it true; a terminal control does so only after the send queue
+is empty. New peer credit can make a blocked batch sendable. A credit-blocked batch alone does not make it true.
+`next_message()` calls the queue's `dequeue_slice()` only when selecting a batch; if that returns no slice, the state
+is not currently a candidate. `has_pending_work()` means the state still owns any unsent control or batch, including
+a credit-blocked batch. It is used by the selector's `CloseConnection` barrier, not for ready-queue scheduling. The
+two queries answer different questions: sendable now versus anything left to drain.
+
+Because pending controls take priority over batch slices within one call, a continuous stream of such controls can
+delay that call's batches. Other ready calls still receive their round-robin turns.
 
 `EventLoop` does not request another selection while an `ActiveTransmission` exists. It first completes that frame,
 then calls `OutboundMessageSelector::next()`. Therefore, when `send_queue.empty()` becomes true after selecting the
@@ -255,6 +275,7 @@ public:
 private:
     std::unique_ptr<RecordBatchSendQueueInterface> send_queue_;
     std::deque<CallMessage> pending_controls_;
+    std::deque<CallMessage> terminal_controls_;
     // Outbound schema, readiness hint, and close state.
 };
 
@@ -287,9 +308,9 @@ class EventLoop {
 Selector tests provide a factory returning mock `CallOutboundStateInterface` objects to a real selector. They verify
 stream-0 priority, the `CloseConnection` barrier, round-robin order, duplicate-ready suppression, blocked candidates,
 retirement, and that `next_message()` is invoked only on the selected mock. Separate `CallOutboundState` tests use a
-stateful send-queue fake to check credit blocking, independent-control overtaking, standalone schema-before-batch
-ordering, close-after-queue-drain behavior, splitting mixed `CallMessage` values, and move-only ownership of each
-control fragment and batch.
+stateful send-queue fake to check credit blocking, pending-control priority over batch slices, standalone
+schema-before-batch ordering, close-after-queue-drain behavior, splitting mixed `CallMessage` values, and move-only
+ownership of each control fragment and batch.
 
 ### Close, failure, and ownership
 
