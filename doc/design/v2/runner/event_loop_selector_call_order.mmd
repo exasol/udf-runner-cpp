@@ -28,7 +28,7 @@ sequenceDiagram
     S->>R: pop_ready_call()
     R-->>S: call_id
     S->>A: has_candidate()
-    A-->>S: candidate
+    A-->>S: candidate now or blocked
     S->>A: next_message(max_frame_buffer_bytes)
     A->>Q: dequeue_slice(max_frame_buffer_bytes)
     Q-->>A: row-aligned slice or blocked
@@ -40,4 +40,5 @@ sequenceDiagram
         L->>T: own and continue_write(socket)
         T-->>L: pending or complete
     end
-    Note over L,T: Select again only after the active write completes
+    Note over A,Q: CloseCall is eligible when the send queue is empty
+    Note over L,T: EventLoop selects again only after ActiveTransmission completes

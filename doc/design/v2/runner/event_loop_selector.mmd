@@ -8,7 +8,8 @@ flowchart LR
     S -->|5. mark_ready / 14. pop_ready_call| R[SendReadyCallQueue]
     P[Verified peer credit] -->|6. optional grant| L
     Q -->|10. allowance / 20. slice or blocked| A
-    A -->|11. allowance / 17. candidate / 21. selected message| S
+    Q -.->|CloseCall waits for empty()| A
+    A -->|11. allowance / 17. candidate now / 21. selected message| S
     S -->|12. allowance / 22. selected message| L
     R -->|15. call ID| S
     L -->|23. encode selection| E[WireMessageEncoder]

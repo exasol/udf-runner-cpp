@@ -1,98 +1,100 @@
 <?xml version='1.0' encoding='utf-8'?>
-<svg xmlns="http://www.w3.org/2000/svg" width="2170" height="1730" viewBox="0 0 2170 1730" role="img" aria-label="EventLoop and outbound selector call order including stream zero">
-  <rect width="2170" height="1730" fill="white" />
-  <defs>
-    <marker id="arrow" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">
-      <path d="M 0 0 L 9 3.5 L 0 7 z" fill="#4b5563" />
-    </marker>
-  </defs>
-  <rect x="805" y="240" width="520" height="65" fill="#f8f9ff" stroke="#b7b7d9" stroke-dasharray="4 3" />
-  <rect x="805" y="240" width="260" height="25" fill="#e8e8fb" stroke="#b7b7d9" />
-  <text x="814" y="257" text-anchor="start" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="normal" fill="#1f2937">opt message has a batch</text>
-  <rect x="65" y="380" width="1260" height="325" fill="#f8f9ff" stroke="#b7b7d9" stroke-dasharray="4 3" />
-  <rect x="65" y="380" width="260" height="25" fill="#e8e8fb" stroke="#b7b7d9" />
-  <text x="74" y="397" text-anchor="start" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="normal" fill="#1f2937">opt verified peer credit arrives</text>
-  <rect x="65" y="1400" width="2060" height="225" fill="#f8f9ff" stroke="#b7b7d9" stroke-dasharray="4 3" />
-  <rect x="65" y="1400" width="260" height="25" fill="#e8e8fb" stroke="#b7b7d9" />
-  <text x="74" y="1417" text-anchor="start" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="normal" fill="#1f2937">opt selection returned</text>
-  <rect x="65" y="720" width="2060" height="36" rx="7" fill="#fffde7" stroke="#d6c653" />
-  <text x="1095.0" y="743.0" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">Prior ActiveTransmission is complete</text>
-  <rect x="65" y="1650" width="2060" height="36" rx="7" fill="#fffde7" stroke="#d6c653" />
-  <text x="1095.0" y="1673.0" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">Select again only after the active write completes</text>
-  <line x1="120" y1="80" x2="120" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
-  <rect x="37.5" y="20" width="165" height="43" rx="7" fill="#ececff" stroke="#9370db" />
-  <text x="120.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">EventLoop</text>
-  <line x1="395" y1="80" x2="395" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
-  <rect x="280.0" y="20" width="230" height="43" rx="7" fill="#ececff" stroke="#9370db" />
-  <text x="395.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">OutboundMessageSelector</text>
-  <line x1="660" y1="80" x2="660" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
-  <rect x="552.5" y="20" width="215" height="43" rx="7" fill="#ececff" stroke="#9370db" />
-  <text x="660.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">Stream-0 control FIFO</text>
-  <line x1="930" y1="80" x2="930" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
-  <rect x="810.0" y="20" width="240" height="43" rx="7" fill="#ececff" stroke="#9370db" />
-  <text x="930.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">CallOutboundStateInterface</text>
-  <line x1="1200" y1="80" x2="1200" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
-  <rect x="1075.0" y="20" width="250" height="43" rx="7" fill="#ececff" stroke="#9370db" />
-  <text x="1200.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">RecordBatchSendQueueInterface</text>
-  <line x1="1450" y1="80" x2="1450" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
-  <rect x="1342.5" y="20" width="215" height="43" rx="7" fill="#ececff" stroke="#9370db" />
-  <text x="1450.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">SendReadyCallQueue</text>
-  <line x1="1720" y1="80" x2="1720" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
-  <rect x="1617.5" y="20" width="205" height="43" rx="7" fill="#ececff" stroke="#9370db" />
-  <text x="1720.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">WireMessageEncoder</text>
-  <line x1="1990" y1="80" x2="1990" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
-  <rect x="1890.0" y="20" width="200" height="43" rx="7" fill="#ececff" stroke="#9370db" />
-  <text x="1990.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">ActiveTransmission</text>
-  <line x1="120" y1="145" x2="395" y2="145" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="257.5" y="137" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">admit(outbound message)</text>
-  <line x1="395" y1="205" x2="930" y2="205" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="662.5" y="197" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">admit(outbound message)</text>
-  <line x1="930" y1="280" x2="1200" y2="280" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="1065.0" y="272" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">enqueue_batch(wrapper, bytes, consumed)</text>
-  <line x1="395" y1="345" x2="1450" y2="345" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="922.5" y="337" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">mark_ready(call_id)</text>
-  <line x1="120" y1="415" x2="395" y2="415" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="257.5" y="407" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">add_peer_credit(call_id, grant)</text>
-  <line x1="395" y1="470" x2="930" y2="470" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="662.5" y="462" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">add_peer_credit(grant)</text>
-  <line x1="930" y1="525" x2="1200" y2="525" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="1065.0" y="517" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">add_send_budget(grant)</text>
-  <line x1="1200" y1="580" x2="930" y2="580" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="1065.0" y="572" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">context allowance</text>
-  <line x1="930" y1="635" x2="395" y2="635" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="662.5" y="627" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">context allowance</text>
-  <line x1="395" y1="690" x2="120" y2="690" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="257.5" y="682" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">context allowance</text>
-  <line x1="120" y1="795" x2="395" y2="795" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="257.5" y="787" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">next(max_frame_buffer_bytes)</text>
-  <line x1="395" y1="870" x2="660" y2="870" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="527.5" y="862" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">check_front()</text>
-  <line x1="660" y1="920" x2="395" y2="920" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="527.5" y="912" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">no eligible stream-0 control</text>
-  <line x1="395" y1="970" x2="1450" y2="970" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="922.5" y="962" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">pop_ready_call()</text>
-  <line x1="1450" y1="1020" x2="395" y2="1020" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="922.5" y="1012" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">call_id</text>
-  <line x1="395" y1="1070" x2="930" y2="1070" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="662.5" y="1062" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">has_candidate()</text>
-  <line x1="930" y1="1120" x2="395" y2="1120" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="662.5" y="1112" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">candidate</text>
-  <line x1="395" y1="1170" x2="930" y2="1170" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="662.5" y="1162" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">next_message(max_frame_buffer_bytes)</text>
-  <line x1="930" y1="1220" x2="1200" y2="1220" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="1065.0" y="1212" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">dequeue_slice(max_frame_buffer_bytes)</text>
-  <line x1="1200" y1="1270" x2="930" y2="1270" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="1065.0" y="1262" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">row-aligned slice or blocked</text>
-  <line x1="930" y1="1320" x2="395" y2="1320" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="662.5" y="1312" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">SelectedOutbound or none</text>
-  <line x1="395" y1="1370" x2="120" y2="1370" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="257.5" y="1362" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">SelectedOutbound or none</text>
-  <line x1="120" y1="1435" x2="1720" y2="1435" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="920.0" y="1427" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">encode(SelectedOutbound)</text>
-  <line x1="1720" y1="1490" x2="120" y2="1490" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="920.0" y="1482" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">encoded transmission</text>
-  <line x1="120" y1="1545" x2="1990" y2="1545" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
-  <text x="1055.0" y="1537" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">own and continue_write(socket)</text>
-  <line x1="1990" y1="1600" x2="120" y2="1600" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
-  <text x="1055.0" y="1592" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">pending or complete</text>
-</svg>
+<ns0:svg xmlns:ns0="http://www.w3.org/2000/svg" width="2170" height="1800" viewBox="0 0 2170 1800" role="img" aria-label="EventLoop and outbound selector call order including stream zero">
+  <ns0:rect width="2170" height="1730" fill="white" />
+  <ns0:defs>
+    <ns0:marker id="arrow" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">
+      <ns0:path d="M 0 0 L 9 3.5 L 0 7 z" fill="#4b5563" />
+    </ns0:marker>
+  </ns0:defs>
+  <ns0:rect x="805" y="240" width="520" height="65" fill="#f8f9ff" stroke="#b7b7d9" stroke-dasharray="4 3" />
+  <ns0:rect x="805" y="240" width="260" height="25" fill="#e8e8fb" stroke="#b7b7d9" />
+  <ns0:text x="814" y="257" text-anchor="start" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="normal" fill="#1f2937">opt message has a batch</ns0:text>
+  <ns0:rect x="65" y="380" width="1260" height="325" fill="#f8f9ff" stroke="#b7b7d9" stroke-dasharray="4 3" />
+  <ns0:rect x="65" y="380" width="260" height="25" fill="#e8e8fb" stroke="#b7b7d9" />
+  <ns0:text x="74" y="397" text-anchor="start" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="normal" fill="#1f2937">opt verified peer credit arrives</ns0:text>
+  <ns0:rect x="65" y="1400" width="2060" height="225" fill="#f8f9ff" stroke="#b7b7d9" stroke-dasharray="4 3" />
+  <ns0:rect x="65" y="1400" width="260" height="25" fill="#e8e8fb" stroke="#b7b7d9" />
+  <ns0:text x="74" y="1417" text-anchor="start" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" font-weight="normal" fill="#1f2937">opt selection returned</ns0:text>
+  <ns0:rect x="65" y="720" width="2060" height="36" rx="7" fill="#fffde7" stroke="#d6c653" />
+  <ns0:text x="1095.0" y="743.0" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">Prior ActiveTransmission is complete</ns0:text>
+  <ns0:rect x="65" y="1650" width="2060" height="36" rx="7" fill="#fffde7" stroke="#d6c653" />
+  <ns0:text x="1095.0" y="1673.0" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">Select again only after the active write completes</ns0:text>
+  <ns0:line x1="120" y1="80" x2="120" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ns0:rect x="37.5" y="20" width="165" height="43" rx="7" fill="#ececff" stroke="#9370db" />
+  <ns0:text x="120.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">EventLoop</ns0:text>
+  <ns0:line x1="395" y1="80" x2="395" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ns0:rect x="280.0" y="20" width="230" height="43" rx="7" fill="#ececff" stroke="#9370db" />
+  <ns0:text x="395.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">OutboundMessageSelector</ns0:text>
+  <ns0:line x1="660" y1="80" x2="660" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ns0:rect x="552.5" y="20" width="215" height="43" rx="7" fill="#ececff" stroke="#9370db" />
+  <ns0:text x="660.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">Stream-0 control FIFO</ns0:text>
+  <ns0:line x1="930" y1="80" x2="930" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ns0:rect x="810.0" y="20" width="240" height="43" rx="7" fill="#ececff" stroke="#9370db" />
+  <ns0:text x="930.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">CallOutboundStateInterface</ns0:text>
+  <ns0:line x1="1200" y1="80" x2="1200" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ns0:rect x="1075.0" y="20" width="250" height="43" rx="7" fill="#ececff" stroke="#9370db" />
+  <ns0:text x="1200.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">RecordBatchSendQueueInterface</ns0:text>
+  <ns0:line x1="1450" y1="80" x2="1450" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ns0:rect x="1342.5" y="20" width="215" height="43" rx="7" fill="#ececff" stroke="#9370db" />
+  <ns0:text x="1450.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">SendReadyCallQueue</ns0:text>
+  <ns0:line x1="1720" y1="80" x2="1720" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ns0:rect x="1617.5" y="20" width="205" height="43" rx="7" fill="#ececff" stroke="#9370db" />
+  <ns0:text x="1720.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">WireMessageEncoder</ns0:text>
+  <ns0:line x1="1990" y1="80" x2="1990" y2="1700" stroke="#a0a0a0" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ns0:rect x="1890.0" y="20" width="200" height="43" rx="7" fill="#ececff" stroke="#9370db" />
+  <ns0:text x="1990.0" y="46.5" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">ActiveTransmission</ns0:text>
+  <ns0:line x1="120" y1="145" x2="395" y2="145" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="257.5" y="137" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">admit(outbound message)</ns0:text>
+  <ns0:line x1="395" y1="205" x2="930" y2="205" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="662.5" y="197" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">admit(outbound message)</ns0:text>
+  <ns0:line x1="930" y1="280" x2="1200" y2="280" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="1065.0" y="272" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">enqueue_batch(wrapper, bytes, consumed)</ns0:text>
+  <ns0:line x1="395" y1="345" x2="1450" y2="345" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="922.5" y="337" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">mark_ready(call_id)</ns0:text>
+  <ns0:line x1="120" y1="415" x2="395" y2="415" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="257.5" y="407" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">add_peer_credit(call_id, grant)</ns0:text>
+  <ns0:line x1="395" y1="470" x2="930" y2="470" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="662.5" y="462" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">add_peer_credit(grant)</ns0:text>
+  <ns0:line x1="930" y1="525" x2="1200" y2="525" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="1065.0" y="517" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">add_send_budget(grant)</ns0:text>
+  <ns0:line x1="1200" y1="580" x2="930" y2="580" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="1065.0" y="572" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">context allowance</ns0:text>
+  <ns0:line x1="930" y1="635" x2="395" y2="635" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="662.5" y="627" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">context allowance</ns0:text>
+  <ns0:line x1="395" y1="690" x2="120" y2="690" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="257.5" y="682" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">context allowance</ns0:text>
+  <ns0:line x1="120" y1="795" x2="395" y2="795" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="257.5" y="787" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">next(max_frame_buffer_bytes)</ns0:text>
+  <ns0:line x1="395" y1="870" x2="660" y2="870" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="527.5" y="862" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">check_front()</ns0:text>
+  <ns0:line x1="660" y1="920" x2="395" y2="920" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="527.5" y="912" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">no eligible stream-0 control</ns0:text>
+  <ns0:line x1="395" y1="970" x2="1450" y2="970" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="922.5" y="962" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">pop_ready_call()</ns0:text>
+  <ns0:line x1="1450" y1="1020" x2="395" y2="1020" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="922.5" y="1012" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">call_id</ns0:text>
+  <ns0:line x1="395" y1="1070" x2="930" y2="1070" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="662.5" y="1062" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">has_candidate()</ns0:text>
+  <ns0:line x1="930" y1="1120" x2="395" y2="1120" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="662.5" y="1112" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">candidate now or blocked</ns0:text>
+  <ns0:line x1="395" y1="1170" x2="930" y2="1170" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="662.5" y="1162" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">next_message(max_frame_buffer_bytes)</ns0:text>
+  <ns0:line x1="930" y1="1220" x2="1200" y2="1220" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="1065.0" y="1212" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">dequeue_slice(max_frame_buffer_bytes)</ns0:text>
+  <ns0:line x1="1200" y1="1270" x2="930" y2="1270" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="1065.0" y="1262" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">row-aligned slice or blocked</ns0:text>
+  <ns0:line x1="930" y1="1320" x2="395" y2="1320" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="662.5" y="1312" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">SelectedOutbound or none</ns0:text>
+  <ns0:line x1="395" y1="1370" x2="120" y2="1370" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="257.5" y="1362" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">SelectedOutbound or none</ns0:text>
+  <ns0:line x1="120" y1="1435" x2="1720" y2="1435" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="920.0" y="1427" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">encode(SelectedOutbound)</ns0:text>
+  <ns0:line x1="1720" y1="1490" x2="120" y2="1490" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="920.0" y="1482" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">encoded transmission</ns0:text>
+  <ns0:line x1="120" y1="1545" x2="1990" y2="1545" stroke="#374151" stroke-width="1.6" marker-end="url(#arrow)" />
+  <ns0:text x="1055.0" y="1537" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">own and continue_write(socket)</ns0:text>
+  <ns0:line x1="1990" y1="1600" x2="120" y2="1600" stroke="#6b7280" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4" />
+  <ns0:text x="1055.0" y="1592" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" font-weight="normal" fill="#1f2937">pending or complete</ns0:text>
+  <ns0:text x="1085" y="1710" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="bold" fill="#1f2937">CloseCall is eligible when the send queue is empty</ns0:text>
+  <ns0:text x="1085" y="1750" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="bold" fill="#1f2937">EventLoop selects again only after ActiveTransmission completes</ns0:text>
+</ns0:svg>
