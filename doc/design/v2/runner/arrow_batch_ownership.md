@@ -12,12 +12,10 @@ retained releaser with the data, so the source wrapper does not release data
 still used by the destination.
 
 Worker-facing message interfaces pass `interface::ArrowArrayWrapper` by value
-and `interface::ArrowSchemaPtr` for schemas. `ArrowArrayWrapper::array()` gives
-callers a borrowed `ArrowArray*` for C ABI operations. The
-`internal::RecordBatch` value in `call_message_builder_impl.hpp` continues to
-hold the array and `is_end_of_group` metadata; its array member is an
-`ArrowArrayWrapper` value. `interface::ArrowSchemaPtr` retains its existing
-release-aware ownership.
+and `interface::ArrowSchemaPtr` for schemas. The `internal::RecordBatch` value
+in `call_message_builder_impl.hpp` continues to hold the array and
+`is_end_of_group` metadata; its array member is an `ArrowArrayWrapper` value.
+`interface::ArrowSchemaPtr` retains its existing release-aware ownership.
 
 `ArrowArrayWrapper` exposes no Arrow C++ types. The opt-in `arrow_bridge`
 module owns `RecordBatchWrapper` and provides free functions for C/C++
@@ -42,11 +40,10 @@ present, even when `releaser_` is empty for a global-lifetime allocator. It
 then drops `releaser_` if present. Copying is disabled. Moving transfers the C
 struct contents and releaser and clears the source `release` callback. Move
 assignment releases the destination's old array before replacing its old
-releaser. The `ArrowArray*` returned by `array()` is valid only until the wrapper
-is moved, converted, or destroyed; callers do not retain it across those
-operations. The bridge extracts the releaser only after Arrow has consumed
-the C array. It attaches a releaser to an exported array only after export
-succeeds.
+releaser. Only the bridge can access the underlying `ArrowArray*`; this prevents
+callers from importing the C array without transferring its retained releaser.
+The bridge extracts the releaser only after Arrow has consumed the C array. It
+attaches a releaser to an exported array only after export succeeds.
 
 `RecordBatchWrapper` stores a `std::shared_ptr<arrow::RecordBatch>` and the same
 optional retained releaser. It destroys the batch before dropping the releaser,
@@ -74,9 +71,15 @@ flowchart LR
 The following sketch shows the ownership shape and the public conversion
 boundary. It omits constructor and move implementations, which preserve the
 release and destruction order above. `MessageBufferReleaser` is defined in the
-allocator pool design; the bridge alone uses Arrow C++ types.
+allocator pool design. The bridge-private `ArrowArrayAccess` is the only friend
+of the core wrapper and is defined in the bridge implementation, which alone
+uses Arrow C++ types.
 
 ```cpp
+namespace exasol::udf::v2::arrow_bridge {
+class ArrowArrayAccess;
+}
+
 namespace exasol::udf::v2::interface {
 
 class ArrowArrayWrapper {
@@ -88,11 +91,13 @@ public:
     ArrowArrayWrapper& operator=(ArrowArrayWrapper&&) noexcept;
     ~ArrowArrayWrapper(); // release array_ before releaser_
 
+private:
+    friend class arrow_bridge::ArrowArrayAccess;
+
     ArrowArray* array() noexcept { return &array_; }
     std::shared_ptr<MessageBufferReleaser> take_releaser() && noexcept; // requires null release
     void attach_releaser(std::shared_ptr<MessageBufferReleaser> releaser) noexcept;
 
-private:
     std::shared_ptr<MessageBufferReleaser> releaser_;
     ArrowArray array_{};
 };
@@ -133,19 +138,21 @@ arrow::Result<RecordBatchWrapper> import_record_batch(
 
 The caller imports the direction's `ArrowSchemaPtr` once and keeps the
 resulting `std::shared_ptr<arrow::Schema>` for later batches.
-`arrow_bridge::import_record_batch(std::move(array), schema)` passes
-`array.array()` to `arrow::ImportRecordBatch`. Arrow moves the C array contents
-into the resulting record batch. On success, the source array's `release` is
-null and its retained releaser moves to `RecordBatchWrapper`; destroying the
-source cannot release the imported array or allocator.
+`arrow_bridge::import_record_batch(std::move(array), schema)` passes the C array
+through bridge-private `ArrowArrayAccess` to `arrow::ImportRecordBatch`. Arrow
+moves the C array contents into the resulting record batch. On success, the
+source array's `release` is null and its retained releaser moves to
+`RecordBatchWrapper`; destroying the source cannot release the imported array
+or allocator.
 
 `arrow_bridge::export_record_batch(std::move(batch))` calls
-`arrow::ExportRecordBatch(batch.record_batch(), destination.array())`. On
-success, the retained releaser moves to the returned `ArrowArrayWrapper` through
-the bridge's access to `RecordBatchWrapper` and
-`ArrowArrayWrapper::attach_releaser()`. The exported C array retains the batch
-data until its release callback runs. The outgoing
-schema, when needed, is exported and owned separately as `ArrowSchemaPtr`.
+`arrow::ExportRecordBatch` with `batch.record_batch()` and the destination C
+array obtained through `ArrowArrayAccess`. On success, the retained releaser
+moves to the returned `ArrowArrayWrapper` through the bridge's access to
+`RecordBatchWrapper` and the private `ArrowArrayWrapper::attach_releaser()`.
+The exported C array retains the batch data until its release callback runs.
+The outgoing schema, when needed, is exported and owned separately as
+`ArrowSchemaPtr`.
 
 A failed import or export returns an Arrow error. The source retains its releaser
 until Arrow's operation has finished and any still-owned C array or C++
