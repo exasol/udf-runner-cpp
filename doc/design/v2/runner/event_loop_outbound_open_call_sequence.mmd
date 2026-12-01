@@ -1,0 +1,21 @@
+sequenceDiagram
+    participant C as Context
+    participant O as Outbound SPSC queue
+    participant L as EventLoop
+    participant S as OutboundMessageSelector
+    participant A as CallOutboundStateInterface
+    participant Q as RecordBatchSendQueueInterface
+    participant R as SendReadyCallQueue
+
+    C->>O: enqueue accepted OpeningCall builder(stream_id)
+    L->>O: drain outbound queue
+    O-->>L: OpeningCall builder
+    L->>S: admit(opening builder)
+    S->>S: register call state(stream_id)
+    S->>A: create state through factory(stream_id)
+    A-->>S: registered state
+    S->>A: admit(opening builder)
+    opt opening message has a record batch
+        A->>Q: enqueue_batch(wrapper, bytes, consumed)
+    end
+    S->>R: mark_ready(stream_id) if candidate

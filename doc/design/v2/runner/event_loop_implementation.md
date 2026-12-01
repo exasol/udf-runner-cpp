@@ -209,10 +209,20 @@ A call-7 batch B blocked on credit does not prevent that call's later independen
 selector alternates their IDs while stream 0 is empty. `ActiveTransmission` finishes each selected frame before the
 loop asks the selector for another message.
 
-The [outbound call sequence](event_loop_selector_call_order.mmd) shows local opening registration, subsequent
-message admission, and selection over time.
+The outbound sequences separate local call setup, later message admission, and message selection:
 
-![EventLoop, selector, and call-state call order](event_loop_selector_call_order.svg)
+- [Enqueue an opening call](event_loop_outbound_open_call_sequence.mmd) registers the call before admitting its
+  opening builder.
+- [Enqueue a later call message](event_loop_outbound_call_message_sequence.mmd) routes it to the registered call
+  state.
+- [Select the next outbound message](event_loop_outbound_next_sequence.mmd) shows stream-0 priority, call selection,
+  encoding, and transmission.
+
+![Enqueue an opening call](event_loop_outbound_open_call_sequence.svg)
+
+![Enqueue a later call message](event_loop_outbound_call_message_sequence.svg)
+
+![Select and transmit the next outbound message](event_loop_outbound_next_sequence.svg)
 
 The [inbound call sequence](event_loop_receive_call_sequence.mmd) shows receive-side registration before peer credit
 is applied and call-state retirement on close.

@@ -1,0 +1,36 @@
+sequenceDiagram
+    participant L as EventLoop
+    participant S as OutboundMessageSelector
+    participant Z as Stream-0 control FIFO
+    participant R as SendReadyCallQueue
+    participant A as CallOutboundStateInterface
+    participant Q as RecordBatchSendQueueInterface
+    participant E as WireMessageEncoder
+    participant T as ActiveTransmission
+
+    Note over L,T: EventLoop selects only after the prior ActiveTransmission completes
+    L->>S: next(max_frame_buffer_bytes)
+    S->>Z: check front control
+    alt eligible stream-0 control
+        Z-->>S: ControlMessage
+        S-->>L: SelectedOutbound(ControlMessage)
+    else no eligible stream-0 control
+        S->>R: pop_ready_call()
+        R-->>S: stream_id
+        S->>A: has_candidate()
+        A-->>S: candidate now or blocked
+        opt candidate is available
+            S->>A: next_message(max_frame_buffer_bytes)
+            A->>Q: dequeue_slice(max_frame_buffer_bytes)
+            Q-->>A: row-aligned slice or blocked
+            A-->>S: SelectedOutbound(CallMessage or RecordBatchSlice) or none
+        end
+        S-->>L: SelectedOutbound or none
+    end
+    opt selection returned
+        L->>E: encode(SelectedOutbound)
+        E-->>L: encoded transmission
+        L->>T: own and continue_write(socket)
+        T-->>L: pending or complete
+    end
+    Note over A,Q: Pending controls precede batch slices and CloseCall waits for the send queue to empty
