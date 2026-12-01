@@ -22,6 +22,5 @@ struct ArrowCDataDeleter
 };
 
 using ArrowSchemaPtr = std::unique_ptr<ArrowSchema, ArrowCDataDeleter<ArrowSchema>>;
-using ArrowArrayPtr  = std::unique_ptr<ArrowArray, ArrowCDataDeleter<ArrowArray>>;
 
 } // namespace exasol::udf::v2::interface

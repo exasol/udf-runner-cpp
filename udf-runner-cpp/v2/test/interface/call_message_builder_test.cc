@@ -33,13 +33,13 @@ TEST(CallMessageBuilderTest, StoresTextAndBinaryPayloadsInOrder)
 TEST(CallMessageBuilderTest, BuildsCompositeMessage)
 {
     auto* schema = new ArrowSchema{};
-    auto* array  = new ArrowArray{};
+    ArrowArray array{};
     auto builder = std::make_unique<OpeningCallMessageBuilderImpl>(2);
     builder->open_call("nested")
         .add_payload("request", "{}")
         .data_schema(interface::ArrowSchemaPtr(schema), true, true)
         .reset(42)
-        .record_batch(interface::ArrowArrayPtr(array), true)
+        .record_batch(interface::ArrowArrayWrapper(std::move(array)), true)
         .error("E_TEST", "failure")
         .close_call();
 
@@ -62,12 +62,12 @@ TEST(CallMessageBuilderTest, BuildsCompositeMessage)
 TEST(CallMessageBuilderTest, BuildsMessageWithDefaultOptions)
 {
     auto* schema = new ArrowSchema{};
-    auto* array  = new ArrowArray{};
+    ArrowArray array{};
     auto builder = std::make_unique<CallMessageBuilderImpl>(7);
     builder->data_schema(interface::ArrowSchemaPtr(schema))
         .data_schema(interface::ArrowSchemaPtr(new ArrowSchema{}), true)
         .reset(0)
-        .record_batch(interface::ArrowArrayPtr(array));
+        .record_batch(interface::ArrowArrayWrapper(std::move(array)));
     builder->error("E_TEST", "failure").close_call();
 
     const auto* builder_impl = dynamic_cast<const CallMessageBuilderImpl*>(builder.get());
