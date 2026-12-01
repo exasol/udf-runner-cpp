@@ -3,7 +3,7 @@ FROM ubuntu:24.04
 ARG BAZELISK_VERSION=1.27.0
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    USE_BAZEL_VERSION=8.8.2 \
+    USE_BAZEL_VERSION=8.9.0 \
     JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
     EXASOL_TELEMETRY_DISABLE=yes
 
