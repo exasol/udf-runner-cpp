@@ -109,19 +109,25 @@ state. The send queue owns the pending batches and all slicing progress. The sel
 or make per-call control-versus-batch choices.
 
 The selector stores an accepted stream-0 builder in its own FIFO. It routes an accepted call builder by its bound
-stream ID to that call's state. The state moves non-batch fields into `pending_controls`. It places `OpenCall` and
-`DataSchema` before the batch in that FIFO, so they are sent in a control-only frame before the batch's first slice.
-It transfers the batch's `RecordBatchWrapper`, Context's reported total serialized buffer bytes, consumed admission
-budget, and group-end flag to `RecordBatchSendQueueInterface::enqueue_batch()`. The send queue owns peer credit,
-batch debt, the first-batch credit exemption, all batch slicing progress, and row-aligned slicing; it computes row
-sizes when selecting a slice, as assumed from
+stream ID to that call's state. On admission, `CallOutboundState` moves the internal `CallMessage` value out of the
+accepted concrete builder. Its `take_message() &&` operation is internal to the concrete opening and ordinary call
+builder implementations; the worker-facing builder interfaces do not change. The state splits that value into
+control-only `CallMessage` fragments according to send eligibility. It wraps the extracted record batch in a
+`RecordBatchWrapper` and enqueues it with Context-reported total serialized buffer bytes, consumed admission budget,
+and the group-end flag. The send queue owns peer credit, batch debt, the
+first-batch credit exemption, all batch slicing progress, and row-aligned slicing; it computes row sizes when
+selecting a slice, as assumed from
 [PR #130](https://github.com/exasol/udf-runner-cpp/pull/130). The wrappers retain their buffer releaser through
 queueing, encoding, and partial writes.
 
-Each `pending_controls` entry owns one control-only fragment in admission order. Independent fields may be selected
-between slices. A `CloseCall` stays behind all earlier control fragments and is eligible only after the send queue
-reports `empty()`. It is sent in its own control-only frame after all queued batch slices. The selector's stream-0
-FIFO owns its control builders until selected; `SendReadyCallQueue` stores only call IDs and membership bookkeeping.
+`CallOutboundState` partitions fields from each accepted `CallMessage` into up to three control-only fragments:
+`OpenCall` and `DataSchema` fields that must precede the first batch slice; independent fields such as `Payloads`,
+`Reset`, and nonterminal `Error` that may be selected between slices; and terminal `CloseCall` with its terminal
+`Error`, which waits until the send queue reports `empty()`. Empty fragments are omitted. The resulting fragments
+retain the original stream ID and enter `pending_controls` in eligibility order. Independent fields may therefore
+pass unsent batch slices, while `CloseCall` stays behind earlier controls and is sent only after all queued slices.
+The selector's stream-0 FIFO owns its control builders until selected; `SendReadyCallQueue` stores only call IDs and
+membership bookkeeping.
 
 The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
 grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
@@ -186,17 +192,26 @@ The [outbound call sequence](event_loop_selector_call_order.mmd) shows the same 
 
 ![EventLoop, selector, and call-state call order](event_loop_selector_call_order.svg)
 
-The sketch shows the ownership and test seam. `CallControlPart` is a move-only control-only fragment detached from
-an accepted call builder; it contains the call stream ID and selected protocol fields, with no record batch.
-`RecordBatchSlice` is the send queue's slice result: a `RecordBatchWrapper`, serialized buffer byte count, and
-group-end flag. The wrapper-based batch type follows the PR #130/#147 integration assumptions; omitted constructors
-and error handling do not change these ownership boundaries.
+The sketch shows the ownership and test seam. A concrete accepted builder transfers its internal move-only
+`CallMessage` to `CallOutboundState`; the state moves individual fields into control-only `CallMessage` fragments
+and extracts the batch. The fragments contain no record batch. `RecordBatchSlice` is the send queue's slice result: a
+`RecordBatchWrapper`, serialized buffer byte count, and group-end flag. The wrapper-based batch type follows the PR
+#130/#147 integration assumptions; omitted field accessors, constructors, and error handling do not change these
+ownership boundaries.
 
 ```cpp
-struct CallControlPart {
-    std::uint64_t stream_id;
-    // Selected OpenCall, Payloads, DataSchema, Reset, Error, or CloseCall fields.
+class CallMessageBuilderImpl {
+public:
+    CallMessage take_message() &&;
 };
+
+class OpeningCallMessageBuilderImpl {
+public:
+    CallMessage take_message() &&;
+};
+
+// CallMessage exposes move-out accessors for its fields; CallOutboundState chooses
+// which fields to place together in each control-only fragment.
 
 struct RecordBatchSlice {
     RecordBatchWrapper record_batch;
@@ -215,7 +230,7 @@ public:
 
 struct SelectedOutbound {
     std::uint64_t stream_id;
-    std::optional<CallControlPart> control;
+    std::optional<CallMessage> control;
     std::optional<RecordBatchSlice> batch;
 };
 
@@ -239,7 +254,7 @@ public:
 
 private:
     std::unique_ptr<RecordBatchSendQueueInterface> send_queue_;
-    std::deque<CallControlPart> pending_controls_;
+    std::deque<CallMessage> pending_controls_;
     // Outbound schema, readiness hint, and close state.
 };
 
@@ -273,7 +288,8 @@ Selector tests provide a factory returning mock `CallOutboundStateInterface` obj
 stream-0 priority, the `CloseConnection` barrier, round-robin order, duplicate-ready suppression, blocked candidates,
 retirement, and that `next_message()` is invoked only on the selected mock. Separate `CallOutboundState` tests use a
 stateful send-queue fake to check credit blocking, independent-control overtaking, standalone schema-before-batch
-ordering, close-after-queue-drain behavior, and pending-control ownership.
+ordering, close-after-queue-drain behavior, splitting mixed `CallMessage` values, and move-only ownership of each
+control fragment and batch.
 
 ### Close, failure, and ownership
 
