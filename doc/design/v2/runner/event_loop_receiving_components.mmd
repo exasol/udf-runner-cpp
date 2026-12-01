@@ -1,0 +1,10 @@
+flowchart LR
+    X[Socket] --> R[IncrementalReceiver]
+    R -- complete frame --> D[WireMessageDecoder]
+    D -- inline buffer plan --> R
+    R -- complete buffers --> D
+    D --> I[Inbound SPSC queue]
+    I --> C[Context]
+    D -- verified peer credit --> L[EventLoop]
+    L --> S[OutboundMessageSelector]
+    S --> A[CallOutboundStateInterface]

@@ -42,13 +42,21 @@ the encoder and decoder handle wire conversion without doing socket I/O:
 | `IncrementalReceiver` | Continues a partially received wire message | Prefix/frame/buffer cursor, allocator, decode plan, and unpublished inline buffers |
 | `WireMessageDecoder` | Verifies a complete frame, plans its inline buffers, and converts the complete input into an inbound message | Temporary conversion state; transfers verified frame and buffer ownership to the inbound message |
 
-![EventLoop transport components](event_loop_components.svg)
+### Sending
 
-[Mermaid source](event_loop_components.mmd)
+![EventLoop sending components](event_loop_sending_components.svg)
 
-The component diagram shows data flow; `EventLoop` invokes the selector and owns `ActiveTransmission`. The selector
-chooses a call and asks its `CallOutboundStateInterface` for a message. `EventLoop` receives only the selected
-message and passes it to the encoder.
+[Mermaid source](event_loop_sending_components.mmd)
+
+### Receiving
+
+![EventLoop receiving components](event_loop_receiving_components.svg)
+
+[Mermaid source](event_loop_receiving_components.mmd)
+
+The diagrams split data flow at the socket. `EventLoop` invokes the selector and owns `ActiveTransmission`. The
+selector chooses a call and asks its `CallOutboundStateInterface` for a message. `EventLoop` receives only the
+selected message and passes it to the encoder.
 
 `CallOutboundState` may let a queued control message pass unsent batch slices of its call. `EventLoop` selects again
 only after the active transmission finishes, so it never interleaves bytes from two frames. The encoder and decoder

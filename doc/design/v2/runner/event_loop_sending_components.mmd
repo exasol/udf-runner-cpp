@@ -10,10 +10,3 @@ flowchart LR
     L --> E[WireMessageEncoder]
     E --> T[ActiveTransmission]
     T --> X[Socket]
-    X --> R[IncrementalReceiver]
-    R -- complete frame --> D[WireMessageDecoder]
-    D -- inline buffer plan --> R
-    R -- complete buffers --> D
-    D --> I[Inbound SPSC queue]
-    I --> C
-    D -- verified peer credit --> L
