@@ -12,10 +12,10 @@ namespace exasol::udf::v2::internal
 class RecordBatchSendQueueImpl final : public RecordBatchSendQueueInterface
 {
 public:
-    static constexpr std::uint64_t DEFAULT_SLICE_SIZE_BYTES = 4U * 1024U * 1024U;
+    static constexpr std::uint64_t default_slice_size_bytes = 4U * 1024U * 1024U;
 
     explicit RecordBatchSendQueueImpl(
-        std::uint64_t slice_size_bytes = DEFAULT_SLICE_SIZE_BYTES) noexcept
+        std::uint64_t slice_size_bytes = default_slice_size_bytes) noexcept
         : slice_size_bytes_(slice_size_bytes)
     {
     }
