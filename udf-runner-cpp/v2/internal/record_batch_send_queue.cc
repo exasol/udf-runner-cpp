@@ -106,12 +106,11 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
         {
             // A row larger than the limit must make progress by itself. When
             // the slice already has rows, leave the crossing row for next time.
-            if (slice_rows > 0)
+            if (slice_rows == 0)
             {
-                break;
+                slice_buffer_bytes += row_bytes;
+                ++slice_rows;
             }
-            slice_buffer_bytes += row_bytes;
-            ++slice_rows;
             break;
         }
 
