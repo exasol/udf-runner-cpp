@@ -512,8 +512,8 @@ std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
 
 The event loop handles terminal socket errors before ordinary work. When read and outbound readiness arrive together, it
 publishes complete inbound messages before admitting outbound messages. It reads until `InboundMessageReceiver`
-returns `WouldBlock`; continuous readable input can delay outbound work. The write phase remains bounded. The helper
-names below describe component behavior; they do not add public methods to the interface.
+returns `WouldBlock`; continuous readable input can delay outbound work. The write phase remains bounded. The helpers
+below are private implementation details; they do not change the three public readiness methods.
 
 ```cpp
 void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
@@ -524,47 +524,77 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
     }
 
     if (!has_terminal_error() && (ready.socket_readable || ready.socket_hangup)) {
-        bool read_complete = false;
-        while (!read_complete && !has_terminal_error()) {
-            auto result = inbound_receiver_.receive_next(socket_);
-            switch (result.status) {
-                case InboundReceiveResult::Status::MessageReady: {
-                    auto message = std::move(*result.message);
-                    if (!validate_stream_and_call_order(message)) {
-                        latch_first_error(validation_error());
-                        break;
-                    }
-                    if (message.is_new_open_call()) selector_.register_call(message.stream_id());
-                    std::optional<std::uint32_t> allowance;
-                    if (!message.is_close_call()) {
-                        allowance = apply_verified_peer_credit_if_present(message);
-                    }
-                    if (message.is_close_call()) selector_.retire_call(message.stream_id());
-                    if (message.is_close_connection()) peer_close_received_ = true;
-                    publish_inbound(std::move(message), allowance);
-                    break; // Process this message before requesting the next one.
-                }
-                case InboundReceiveResult::Status::WouldBlock:
-                    read_complete = true;
-                    break;
-                case InboundReceiveResult::Status::PeerClosed:
-                    handle_peer_eof();
-                    read_complete = true;
-                    break;
-                case InboundReceiveResult::Status::Failed:
-                    latch_first_error(*result.error);
-                    read_complete = true;
-                    break;
-            }
-        }
+        receive_inbound_until_block_or_terminal();
     }
 
-    if (ready.outbound_notification) drain_outbound_notification_until_would_block();
+    admit_outbound_messages(ready.outbound_notification);
+    write_outbound_until_block_or_budget(ready.socket_writable);
+    finish_dispatch();
+}
+```
+
+`receive_inbound_until_block_or_terminal()` handles one message at a time so call registration, credit updates, and
+retirement happen before the next received message is processed:
+
+```cpp
+void EventLoop::receive_inbound_until_block_or_terminal() {
+    bool read_complete = false;
+    while (!read_complete && !has_terminal_error()) {
+        auto result = inbound_receiver_.receive_next(socket_);
+        switch (result.status) {
+            case InboundReceiveResult::Status::MessageReady: {
+                auto message = std::move(*result.message);
+                if (!validate_stream_and_call_order(message)) {
+                    latch_first_error(validation_error());
+                    break;
+                }
+                if (message.is_new_open_call()) selector_.register_call(message.stream_id());
+                std::optional<std::uint32_t> allowance;
+                if (!message.is_close_call()) {
+                    allowance = apply_verified_peer_credit_if_present(message);
+                }
+                if (message.is_close_call()) selector_.retire_call(message.stream_id());
+                if (message.is_close_connection()) peer_close_received_ = true;
+                publish_inbound(std::move(message), allowance);
+                break; // Process this message before requesting the next one.
+            }
+            case InboundReceiveResult::Status::WouldBlock:
+                read_complete = true;
+                break;
+            case InboundReceiveResult::Status::PeerClosed:
+                handle_peer_eof();
+                read_complete = true;
+                break;
+            case InboundReceiveResult::Status::Failed:
+                latch_first_error(*result.error);
+                read_complete = true;
+                break;
+        }
+    }
+}
+```
+
+`admit_outbound_messages()` drains the eventfd when reported ready, then admits all queued messages until the queue is
+empty or a terminal error is latched:
+
+```cpp
+void EventLoop::admit_outbound_messages(bool notification_ready) {
+    if (notification_ready) drain_outbound_notification_until_would_block();
+    OutboundMessage message;
     while (!has_terminal_error() && outbound_queue_.try_dequeue(message)) {
         selector_.admit(std::move(message));
     }
+}
+```
 
-    auto may_write = ready.socket_writable;
+`write_outbound_until_block_or_budget()` may select and immediately try a new transmission without socket-writable
+readiness. An already active transmission is continued only when the socket was reported writable. A completed frame
+must finish before another is selected:
+
+```cpp
+void EventLoop::write_outbound_until_block_or_budget(bool socket_writable) {
+    auto may_write = socket_writable;
+
     for (auto budget = write_budget(); !has_terminal_error() && budget > 0; --budget) {
         if (!active_transmission_ && may_select_outbound()) {
             auto selected = selector_.next(max_frame_buffer_bytes_);
@@ -590,7 +620,14 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
             may_write = true; // A following frame can start only after this one completes.
         }
     }
+}
+```
 
+Dispatch finalization publishes terminal errors, stops after the close exchange completes, and rechecks deadlines and
+outbound work:
+
+```cpp
+void EventLoop::finish_dispatch() {
     if (has_terminal_error()) publish_first_terminal_result_and_stop_ordinary_io();
     if (peer_close_received_ && close_exchange_is_complete()) stop_connection_io();
     recheck_transport_deadlines_and_outbound_work();
