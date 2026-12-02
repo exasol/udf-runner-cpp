@@ -476,7 +476,7 @@ the close cannot pass an active frame. While it waits, the selector continues to
 priority. Once the close frame completes, the loop sends no ordinary traffic and waits for the peer's close message to
 complete the exchange.
 
-Conversion, slicing, or encoding failure latches the loop's first terminal error. The loop stops ordinary socket
+Conversion, slicing, or encoding failure stores the loop's first terminal error. The loop stops ordinary socket
 work and releases unselected controls, batches, and active owners. A selected message is not retried after an encoder
 failure because the connection is terminal; successful encoding transfers buffer ownership to
 `ActiveTransmission`.
@@ -520,7 +520,7 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
     const auto ready = classify_by_stable_token(events);
 
     if (ready.socket_error && socket_.has_fatal_error()) {
-        latch_first_error(socket_.error_info());
+        store_first_error(socket_.error_info());
     }
 
     if (!has_terminal_error() && (ready.socket_readable || ready.socket_hangup)) {
@@ -545,7 +545,7 @@ void EventLoop::receive_inbound_until_block_or_terminal() {
             case InboundReceiveResult::Status::MessageReady: {
                 auto message = std::move(*result.message);
                 if (!validate_stream_and_call_order(message)) {
-                    latch_first_error(validation_error());
+                    store_first_error(validation_error());
                     break;
                 }
                 if (message.is_new_open_call()) selector_.register_call(message.stream_id());
@@ -566,7 +566,7 @@ void EventLoop::receive_inbound_until_block_or_terminal() {
                 read_complete = true;
                 break;
             case InboundReceiveResult::Status::Failed:
-                latch_first_error(*result.error);
+                store_first_error(*result.error);
                 read_complete = true;
                 break;
         }
@@ -575,7 +575,7 @@ void EventLoop::receive_inbound_until_block_or_terminal() {
 ```
 
 `admit_outbound_messages()` drains the eventfd when reported ready, then admits all queued messages until the queue is
-empty or a terminal error is latched:
+empty or a terminal error is stored:
 
 ```cpp
 void EventLoop::admit_outbound_messages(bool notification_ready) {
@@ -590,7 +590,7 @@ void EventLoop::admit_outbound_messages(bool notification_ready) {
 `write_outbound_until_would_block()` may select and immediately try a new transmission without socket-writable
 readiness. An already active transmission is continued only when the socket was reported writable. It writes the active
 frame to completion before selecting the next message, and continues until the socket would block, no message is
-selectable, or an error is latched. The selector provides per-call round-robin fairness; there is no separate
+selectable, or an error is stored. The selector provides per-call round-robin fairness; there is no separate
 per-dispatch write budget:
 
 ```cpp
@@ -603,7 +603,7 @@ void EventLoop::write_outbound_until_would_block(bool socket_writable) {
             if (!selected) break;
             active_transmission_ = encoder_.encode(std::move(*selected));
             if (!active_transmission_) {
-                latch_first_error(encoder_.error_info());
+                store_first_error(encoder_.error_info());
                 break;
             }
             may_write = true; // Try the first nonblocking write immediately.
@@ -615,7 +615,7 @@ void EventLoop::write_outbound_until_would_block(bool socket_writable) {
         if (result.is_interrupted()) continue;
         if (result.would_block()) break;
         if (result.is_error()) {
-            latch_first_error(result.error_info());
+            store_first_error(result.error_info());
             break;
         }
         if (result.is_complete()) {
