@@ -1,0 +1,17 @@
+sequenceDiagram
+    participant V as Inbound call validation
+    participant L as EventLoop
+    participant S as OutboundMessageSelector
+    participant I as Inbound SPSC queue
+    participant C as Context
+
+    V-->>L: valid CloseCall(stream_id)
+    L->>S: retire_call(stream_id)
+    S->>S: remove ready entry and active state
+    L->>I: publish verified CloseCall
+    I-->>C: message available
+
+    opt later verified credit arrives for the retired call
+        L->>S: add_peer_credit(stream_id, grant)
+        S-->>L: ignore without recreating call state
+    end

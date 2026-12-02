@@ -1,0 +1,14 @@
+sequenceDiagram
+    participant K as Socket
+    participant L as EventLoop
+    participant R as IncrementalReceiver
+    participant D as WireMessageDecoder
+    participant V as Inbound call validation
+
+    K-->>L: readable response bytes
+    L->>R: consume bytes
+    R-->>L: complete frame
+    L->>D: verify and decode frame
+    D-->>L: CallMessageView(stream_id, fields)
+    L->>V: validate stream ID and call ordering
+    V-->>L: validated OpenCall, active-call message, or CloseCall

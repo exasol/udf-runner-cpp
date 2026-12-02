@@ -211,23 +211,43 @@ loop asks the selector for another message.
 
 The outbound sequences separate local call setup, later message admission, and message selection:
 
-- [Enqueue an opening call](event_loop_outbound_open_call_sequence.mmd) registers the call before admitting its
-  opening builder.
-- [Enqueue a later call message](event_loop_outbound_call_message_sequence.mmd) routes it to the registered call
-  state.
-- [Select the next outbound message](event_loop_outbound_next_sequence.mmd) shows stream-0 priority, call selection,
-  encoding, and transmission.
+**Enqueue an opening call** ([Mermaid source](event_loop_outbound_open_call_sequence.mmd)) registers the call before
+admitting its opening builder.
 
 ![Enqueue an opening call](event_loop_outbound_open_call_sequence.svg)
 
+**Enqueue a later call message** ([Mermaid source](event_loop_outbound_call_message_sequence.mmd)) routes it to the
+registered call state.
+
 ![Enqueue a later call message](event_loop_outbound_call_message_sequence.svg)
+
+**Select the next outbound message** ([Mermaid source](event_loop_outbound_next_sequence.mmd)) shows stream-0 priority,
+call selection, encoding, and transmission.
 
 ![Select and transmit the next outbound message](event_loop_outbound_next_sequence.svg)
 
-The [inbound call sequence](event_loop_receive_call_sequence.mmd) shows receive-side registration before peer credit
-is applied and call-state retirement on close.
+The [common inbound receive sequence](event_loop_receive_common_sequence.mmd) shows socket receive, frame assembly,
+decoding, and call-order validation once for all inbound call messages.
 
-![EventLoop inbound call registration and credit handoff](event_loop_receive_call_sequence.svg)
+![Common inbound receive and validation path](event_loop_receive_common_sequence.svg)
+
+The following sequences start from that validation handoff and show opening-call registration, credit for an active
+call, and call retirement. Each sequence links to its Mermaid source:
+
+**Receive an opening call** ([Mermaid source](event_loop_receive_open_call_sequence.mmd)) registers the call before
+applying any credit carried by the opening message.
+
+![Receive an opening call](event_loop_receive_open_call_sequence.svg)
+
+**Receive a message for an active call** ([Mermaid source](event_loop_receive_call_message_sequence.mmd)) applies
+verified peer credit before publishing the message to Context.
+
+![Receive a message for an active call](event_loop_receive_call_message_sequence.svg)
+
+**Receive a closing call** ([Mermaid source](event_loop_receive_close_call_sequence.mmd)) retires the call before
+publishing its close message and ignores later credit for that retired ID.
+
+![Receive a closing call](event_loop_receive_close_call_sequence.svg)
 
 The sketch shows the ownership and test seam. Concrete accepted builders transfer their internal message values to
 the selector or `CallOutboundState`. `CallMessage` fragments contain no record batch. Each per-call send queue is
