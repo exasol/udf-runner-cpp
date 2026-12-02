@@ -4,10 +4,12 @@
 
 This design describes how context-side batch admission and background-side peer credit accounting fit together. Two distinct queues are involved:
 
-1. The **cross-thread outbound queue** carries each record batch, its serialized buffer size, and the context budget charged for it from the worker/context thread to the background I/O thread. It preserves FIFO order and transfers ownership. It does not own peer credit or debt.
+1. The **cross-thread outbound queue** carries each record batch from the worker/context thread to the background I/O thread. It preserves FIFO order and transfers ownership. It does not own peer credit or debt.
 2. The **background per-call send queue** owns peer-granted credit, pending batches, and batch-level debt reconciliation. It is accessed by the background event-loop thread.
 
-The context passes each record batch to the background queue as received. It supplies the serialized buffer size and serialized buffer bytes per row. The queue uses the total for budget accounting and returns zero-copy, row-aligned slices. Its default slice target is 4 MiB and callers can configure it through the queue constructor. A row larger than the target is indivisible and may be emitted alone as an oversized slice.
+The context passes each record batch to the background queue as received. The queue calculates its total size by summing the column buffer sizes and calculates each row's cost while slicing. It accounts for value, offset, and validity buffers, and recursively sizes list, map, struct, and fixed-size-list children. Arrow slices can retain backing buffers with bytes outside their visible rows, and nested rows can share bitmap bytes, so the queue adjusts the row estimates to sum to the calculated total. Other Arrow types currently use an even-share estimate; confirm the runner's required type support before relying on precise row budgets for those types. The queue uses the total for budget accounting and returns zero-copy, row-aligned slices. Its default slice target is 4 MiB and callers can configure it through the queue constructor. A row larger than the target is indivisible and may be emitted alone as an oversized slice.
+
+The queue currently retains Arrow C++ record batches. Arena-backed batches need an ownership wrapper that keeps their allocator alive for as long as queued batches and emitted slices reference its buffers. When the arena-aware `RecordBatchWrapper` from [PR #147](https://github.com/exasol/udf-runner-cpp/pull/147) is integrated, the queue's ownership and slice result types must preserve that wrapper's releaser; a bare shared pointer to `arrow::RecordBatch` is not sufficient for that case.
 
 **Budget and batch flow across the queues:**
 
@@ -22,31 +24,30 @@ sequenceDiagram
     B->>S: add peer credit
     S->>B: credit remaining after debt
     B-->>C: publish admission budget
-    C->>C: sum column buffer sizes
-    C->>X: batch + size + budget consumed
+    C->>X: batch
     X->>B: dequeue outbound message
-    B->>S: enqueue batch + size + reported consumption
+    B->>S: enqueue batch
     S->>B: row slice when ready
     B->>P: batch payload
 ```
 
 ## Accounting model
 
-The context measures the batch size in bytes and consumes that size from its accumulated admission budget. If the batch is larger than the budget, it consumes the remaining budget and sets its budget to zero. It sends the measured batch size and amount consumed with the batch through the cross-thread outbound queue. The background send queue uses this metadata to calculate excess batch bytes as debt; it does not size the batch again. New peer credit pays debt first, and the send queue returns only the surplus to the context. The context accumulates returned budget for later sends.
+The background send queue calculates the batch size from its Arrow column buffers. At enqueue, it consumes `min(batch size, available budget)` and records any excess as batch debt. New peer credit pays debt first, and the send queue returns only the surplus to the context. The context accumulates returned budget for later sends.
 
-Let `A` be the context's budget immediately before sending, `C` the amount it reports consumed, and `B` the serialized buffer size it reports. The context reports `C = min(A, B)` and retains `A - C` as its budget.
+Let `A` be the send queue's available budget immediately before enqueue, and `B` the batch's summed Arrow buffer size. The queue consumes `min(A, B)` and retains `A - min(A, B)` as available budget.
 
-The send queue records `max(0, B - C)` as batch-level debt. Peer credit pays queued debt in FIFO order. It emits row-aligned slices up to the configured slice target and available batch budget, including a single row that is itself larger than either limit. Credit left after paying queued debt becomes context admission budget. The end-of-group marker is set only on the final slice of a logical batch.
+The send queue records `B - min(A, B)` as batch-level debt. Peer credit pays queued debt in FIFO order. It emits row-aligned slices up to the configured slice target and available batch budget, including a single row that is itself larger than either limit. Credit left after paying queued debt becomes context admission budget. The end-of-group marker is set only on the final slice of a logical batch.
 
 The first logical batch in a direction retains the protocol's existing no-credit exception and does not create debt. Empty batches have a zero buffer size and consume no byte credit.
 
 ## Worked example
 
-Assume the context has 100 bytes of budget and sends a 130-byte batch. It consumes the 100 bytes available and reports 100 consumed, leaving its budget at zero. The send queue records 30 bytes of debt and keeps the batch pending. Later peer credit of 70 bytes pays that debt first, making the batch ready and leaving 40 bytes for the context.
+Assume the send queue has 100 bytes of available budget and receives a 130-byte batch. It consumes the 100 bytes available, records 30 bytes of debt, and keeps the batch pending. Later peer credit of 70 bytes pays that debt first, making the batch ready and leaving 40 bytes for the context.
 
-| Event | Allowance / peer credit | Batch bytes | Reported consumed | Debt after event | Credit returned to context |
+| Event | Allowance / peer credit | Batch bytes | Budget consumed | Debt after event | Credit returned to context |
 |---|---:|---:|---:|---:|---:|
-| Context submits batch | 100 | 130 | 100 consumed | 30 | 0 |
+| Queue receives batch | 100 | 130 | 100 | 30 | 0 |
 | Peer grants more credit | 70 | — | — | 0 | 40 |
 
 **Context budget state machine:**
@@ -59,14 +60,14 @@ stateDiagram-v2
     WaitingForBudget --> Sending: positive budget returned by background
 ```
 
-The context accumulates each budget grant returned by the background send queue. Sending a batch consumes `min(batch size, available context budget)`; a batch larger than the available budget consumes the remainder and causes the send queue to account for the excess as debt.
+The context accumulates each budget grant returned by the background send queue. The send queue maintains the corresponding available budget and consumes `min(batch size, available budget)` at enqueue; a batch larger than that budget creates debt for the excess.
 
 ## Send queue budget state machine
 
 ```mermaid
 stateDiagram-v2
     [*] --> Ready: peer credit received
-    Ready --> InDebt: batch exceeds context-accounted consumption
+    Ready --> InDebt: batch exceeds available budget
     InDebt --> InDebt: new credit <= debt / reduce debt
     InDebt --> Ready: new credit > debt / clear debt, return surplus
     Ready --> Ready: reconcile batch / return unused credit
@@ -74,7 +75,7 @@ stateDiagram-v2
 
 ## Queue interface sketch
 
-The send queue receives measured total and per-row sizes from the context, retains batches, and returns zero-copy row-aligned slices. The constructor configures the maximum target size for each slice; the default is 4 MiB.
+The send queue calculates the summed Arrow buffer size, consumes available budget up to that size, retains batches, calculates row costs while slicing, and returns zero-copy row-aligned slices. The constructor configures the maximum target size for each slice; the default is 4 MiB.
 
 ```cpp
 struct RecordBatchSlice
@@ -88,9 +89,6 @@ class RecordBatchSendQueueInterface
 public:
     virtual void enqueue_batch(
         const std::shared_ptr<const arrow::RecordBatch>& record_batch,
-        std::uint64_t serialized_buffer_bytes,
-        std::uint64_t consumed_budget_bytes,
-        std::span<const std::uint64_t> row_buffer_bytes,
         bool is_end_of_group) = 0;
 
     virtual std::uint32_t add_send_budget(std::uint32_t budget_bytes) noexcept = 0;

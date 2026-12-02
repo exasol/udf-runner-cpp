@@ -21,9 +21,6 @@ public:
     }
 
     void enqueue_batch(const std::shared_ptr<const arrow::RecordBatch>& record_batch,
-                       std::uint64_t serialized_buffer_bytes,
-                       std::uint64_t consumed_budget_bytes,
-                       std::span<const std::uint64_t> row_buffer_bytes,
                        bool is_end_of_group) override;
     [[nodiscard]] std::uint32_t add_send_budget(std::uint32_t budget_bytes) noexcept override;
     [[nodiscard]] std::optional<RecordBatchSlice> dequeue_slice() override;

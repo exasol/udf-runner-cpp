@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <span>
 
 namespace exasol::udf::v2::internal
 {
@@ -29,17 +28,13 @@ public:
 
     /// Adds a record batch to the queue.
     ///
-    /// `serialized_buffer_bytes` is the measured serialized buffer size of the
-    /// batch. `row_buffer_bytes` contains the corresponding serialized size of
-    /// each row. The context sends these with `consumed_budget_bytes`, the
-    /// context budget already charged for the batch. The queue uses row sizes
-    /// to return zero-copy row-aligned slices. The caller must provide a non-null
-    /// batch, one row size per row, a row-size sum equal to the total, and a
-    /// consumed budget no greater than the batch size or available budget.
+    /// The queue calculates the batch size from its Arrow column buffers and
+    /// consumes available budget up to that size. It calculates row costs while
+    /// slicing and accounts for value, offset, and validity buffers.
+    /// Arrow slices may retain backing buffers containing bytes outside their
+    /// visible rows; the queue accounts for those bytes on the final row.
+    /// The caller must provide a non-null batch.
     virtual void enqueue_batch(const std::shared_ptr<const arrow::RecordBatch>& record_batch,
-                               std::uint64_t serialized_buffer_bytes,
-                               std::uint64_t consumed_budget_bytes,
-                               std::span<const std::uint64_t> row_buffer_bytes,
                                bool is_end_of_group) = 0;
 
     /// Adds peer credit, paying queued batch debt before returning any surplus.

@@ -434,7 +434,7 @@ cc_source_group(
     ],
     includes = ["include"],
     copts = ["-std=c++23"],
-    deps = [":arrow_core"],
+    deps = [":arrow_core", ":exception"],
 )
 
 cc_test(
