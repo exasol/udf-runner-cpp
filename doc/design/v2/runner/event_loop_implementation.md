@@ -94,6 +94,9 @@ public:
     [[nodiscard]] InboundReceiveResult receive_next(socket::Socket& socket);
 
 private:
+    [[nodiscard]] std::optional<InboundReceiveResult> receive_frame_plan(socket::Socket& socket);
+    [[nodiscard]] InboundReceiveResult receive_pending_message(socket::Socket& socket);
+
     IncrementalReceiver receiver_;
     WireMessageDecoder decoder_;
     std::optional<DecodedFramePlan> pending_frame_plan_;
@@ -150,6 +153,73 @@ public:
     [[nodiscard]] MessageDecodeResult make_message(
         DecodedFramePlan plan, ReceivedInlineBuffers buffers) const;
 };
+```
+
+`receive_next()` is the orchestrator. It acquires a frame plan only when one is not already pending, then completes the
+pending message:
+
+```cpp
+InboundReceiveResult InboundMessageReceiver::receive_next(socket::Socket& socket) {
+    if (!pending_frame_plan_) {
+        if (auto result = receive_frame_plan(socket)) return std::move(*result);
+    }
+    return receive_pending_message(socket);
+}
+```
+
+`receive_frame_plan()` returns a result when the socket has not provided a complete frame or decoding fails. An empty
+optional means it stored a valid plan and `receive_next()` can continue:
+
+```cpp
+std::optional<InboundReceiveResult> InboundMessageReceiver::receive_frame_plan(socket::Socket& socket) {
+    std::vector<std::uint8_t> frame;
+    ErrorInfo error;
+    const auto status = receiver_.receive_frame(socket, frame, error);
+    if (status == ReceiveStatus::WouldBlock) {
+        return InboundReceiveResult{InboundReceiveResult::Status::WouldBlock, std::nullopt, std::nullopt};
+    }
+    if (status == ReceiveStatus::PeerClosed) {
+        return InboundReceiveResult{InboundReceiveResult::Status::PeerClosed, std::nullopt, std::nullopt};
+    }
+    if (status == ReceiveStatus::Failed) {
+        return InboundReceiveResult{InboundReceiveResult::Status::Failed, std::nullopt, std::move(error)};
+    }
+    assert(status == ReceiveStatus::Complete);
+
+    auto decoded_frame = decoder_.decode_frame(frame);
+    if (!decoded_frame.plan) {
+        return InboundReceiveResult{InboundReceiveResult::Status::Failed, std::nullopt,
+                                    std::move(decoded_frame.error)};
+    }
+    pending_frame_plan_ = std::move(decoded_frame.plan);
+    return std::nullopt;
+}
+```
+
+`receive_pending_message()` retains the plan if inline-buffer reception would block. The incremental receiver reports
+EOF during this phase as `Failed`, not `PeerClosed`:
+
+```cpp
+InboundReceiveResult InboundMessageReceiver::receive_pending_message(socket::Socket& socket) {
+    ReceivedInlineBuffers buffers;
+    ErrorInfo error;
+    const auto status = receiver_.receive_inline_buffers(socket, pending_frame_plan_->inline_buffers, buffers, error);
+    if (status == ReceiveStatus::WouldBlock) {
+        return {InboundReceiveResult::Status::WouldBlock, std::nullopt, std::nullopt};
+    }
+    if (status == ReceiveStatus::Failed) {
+        pending_frame_plan_.reset();
+        return {InboundReceiveResult::Status::Failed, std::nullopt, std::move(error)};
+    }
+    assert(status == ReceiveStatus::Complete);
+
+    auto decoded_message = decoder_.make_message(std::move(*pending_frame_plan_), std::move(buffers));
+    pending_frame_plan_.reset();
+    if (!decoded_message.message) {
+        return {InboundReceiveResult::Status::Failed, std::nullopt, std::move(decoded_message.error)};
+    }
+    return {InboundReceiveResult::Status::MessageReady, std::move(decoded_message.message), std::nullopt};
+}
 ```
 
 `decode_frame()` checks the FlatBuffer structure, supported buffer transport, buffer count and lengths, and total
