@@ -30,8 +30,8 @@ choices below are runner implementation policy.
 
 ## Transport components
 
-`EventLoop` coordinates six scheduler-side components. The I/O cursors retain progress across readiness turns;
-the encoder and decoder handle wire conversion without doing socket I/O:
+`EventLoop` coordinates five scheduler-side components. `InboundMessageReceiver` composes incremental socket receive
+and decoding; the outbound encoder converts selected messages without doing socket I/O:
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
@@ -39,8 +39,7 @@ the encoder and decoder handle wire conversion without doing socket I/O:
 | `CallOutboundState` | Chooses the next control message or batch slice for one call | Outbound schema, pending controls, and one `RecordBatchSendQueueInterface` |
 | `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
-| `IncrementalReceiver` | Continues a partially received wire message | Prefix/frame/buffer cursor, allocator, decode plan, and unpublished inline buffers |
-| `WireMessageDecoder` | Verifies a complete frame, plans its inline buffers, and converts the complete input into an inbound message | Temporary conversion state; transfers verified frame and buffer ownership to the inbound message |
+| `InboundMessageReceiver` | Reads the socket and coordinates frame reception, wire verification, inline-buffer reception, and message construction | `IncrementalReceiver`, `WireMessageDecoder`, partial frame and buffer progress, allocator, and unpublished inline buffers |
 
 ### Sending
 
@@ -54,14 +53,44 @@ the encoder and decoder handle wire conversion without doing socket I/O:
 
 [Mermaid source](event_loop_receiving_components.mmd)
 
+#### `InboundMessageReceiver`
+
+`InboundMessageReceiver` owns `IncrementalReceiver` and `WireMessageDecoder` and hides their frame and inline-buffer
+handoffs. The socket remains owned by `EventLoop` and is passed by reference. `receive_next()` returns at most one
+wire-decoded message, or reports that the socket would block, has closed, or failed:
+
+```cpp
+struct InboundReceiveResult {
+    enum class Status { MessageReady, WouldBlock, PeerClosed, Failed };
+    Status status;
+    std::optional<InboundMessage> message; // Set only for MessageReady.
+    std::optional<ErrorInfo> error;        // Set only for Failed.
+};
+
+class InboundMessageReceiver {
+public:
+    InboundReceiveResult receive_next(Socket& socket);
+
+private:
+    IncrementalReceiver receiver_;
+    WireMessageDecoder decoder_;
+};
+```
+
+The component retries `EINTR`, returns `WouldBlock` for `EAGAIN` or `EWOULDBLOCK`, and retains partial frame and
+inline-buffer progress between calls. It returns `PeerClosed` only at a message boundary; EOF in an incomplete message
+returns `Failed`. It owns any decoded message returned to EventLoop, but does not validate call ordering or change call
+state.
+
 The diagrams split data flow at the socket. `EventLoop` invokes the selector and owns `ActiveTransmission`. The
 selector chooses a call and asks its `CallOutboundStateInterface` for a message. `EventLoop` receives only the
-selected message and passes it to the encoder.
+selected message and passes it to the encoder. On receive, `EventLoop` asks `InboundMessageReceiver` for one decoded
+message at a time; that component hides the interaction between `IncrementalReceiver` and `WireMessageDecoder`.
 
 `CallOutboundState` may let a queued control message pass unsent batch slices of its call. `EventLoop` selects again
-only after the active transmission finishes, so it never interleaves bytes from two frames. The encoder and decoder
-do not access the socket, and neither I/O cursor chooses another message. This separation makes short socket
-operations independent of call scheduling.
+only after the active transmission finishes, so it never interleaves bytes from two frames. `WireMessageDecoder` does
+not access the socket, and `InboundMessageReceiver` does not perform call scheduling. This separation makes socket
+operations independent of message selection.
 
 ## State and thread access
 
@@ -72,8 +101,7 @@ reads the other's mutable transport or dispatch state directly.
 | State | Owner and access |
 | --- | --- |
 | Connected nonblocking `socket::Socket` | Loop; scheduler thread only |
-| `IncrementalReceiver`, its decode plan, and current message allocator | Loop; scheduler thread only |
-| `WireMessageDecoder` | Loop; scheduler thread only; no persistent per-message state |
+| `InboundMessageReceiver`, including `IncrementalReceiver`, `WireMessageDecoder`, and current message allocator | Loop; scheduler thread only |
 | `OutboundMessageSelector` and its `CallOutboundState` instances | Loop; scheduler thread only |
 | `WireMessageEncoder` and `ActiveTransmission` | Loop; scheduler thread only |
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |
@@ -82,7 +110,7 @@ reads the other's mutable transport or dispatch state directly.
 | Allocator pool | Context owns it and keeps it alive until loop execution has ended |
 
 `BackgroundThreadImpl` forwards Context-facing calls; staging belongs to the loop's Context-facing endpoint so direct
-pool scheduling has identical behavior. It is not shared with the scheduler-side decoder.
+pool scheduling has identical behavior. It is not shared with the scheduler-side `InboundMessageReceiver`.
 
 Per-call transport state consists of selector-owned `CallOutboundState` and loop-owned inbound schema state. It holds
 no worker `Call` object. `EventLoop` accesses outbound state only through `OutboundMessageSelector`.
@@ -402,9 +430,9 @@ std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
 ### `dispatch_ready_events(events)`
 
 The event loop handles terminal socket errors before ordinary work. When read and outbound readiness arrive together, it
-publishes complete inbound messages before admitting outbound messages. It bounds read and write work per dispatch so
-continuous activity in one direction does not starve the other. The helper names below describe component behavior;
-they do not add public methods to the interface.
+publishes complete inbound messages before admitting outbound messages. It reads until `InboundMessageReceiver`
+returns `WouldBlock`; continuous readable input can delay outbound work. The write phase remains bounded. The helper
+names below describe component behavior; they do not add public methods to the interface.
 
 ```cpp
 void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
@@ -415,45 +443,38 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
     }
 
     if (!has_terminal_error() && (ready.socket_readable || ready.socket_hangup)) {
-        for (auto budget = read_budget(); budget > 0; --budget) {
-            const auto result = receiver_.read_from(socket_);
-            if (result.is_interrupted()) continue;
-            if (result.would_block()) break;
-            if (result.is_eof()) {
-                handle_eof_after_consuming_available_bytes();
-                break;
-            }
-            if (result.is_error()) {
-                latch_first_error(result.error_info());
-                break;
-            }
-
-            while (receiver_.has_complete_frame_or_inline_buffer()) {
-                const auto plan = decoder_.verify_and_plan(receiver_.input());
-                if (!plan) {
-                    latch_first_error(plan.error_info());
+        bool read_complete = false;
+        while (!read_complete && !has_terminal_error()) {
+            auto result = inbound_receiver_.receive_next(socket_);
+            switch (result.status) {
+                case InboundReceiveResult::Status::MessageReady: {
+                    auto message = std::move(*result.message);
+                    if (!validate_stream_and_call_order(message)) {
+                        latch_first_error(validation_error());
+                        break;
+                    }
+                    if (message.is_new_open_call()) selector_.register_call(message.stream_id());
+                    std::optional<std::uint32_t> allowance;
+                    if (!message.is_close_call()) {
+                        allowance = apply_verified_peer_credit_if_present(message);
+                    }
+                    if (message.is_close_call()) selector_.retire_call(message.stream_id());
+                    if (message.is_close_connection()) peer_close_received_ = true;
+                    publish_inbound(std::move(message), allowance);
+                    break; // Process this message before requesting the next one.
+                }
+                case InboundReceiveResult::Status::WouldBlock:
+                    read_complete = true;
                     break;
-                }
-                receiver_.consume_planned_inline_buffers(plan);
-                if (!receiver_.message_is_complete()) break;
-
-                auto message = decoder_.construct_message(receiver_.input(), plan);
-                if (!message || !validate_stream_and_call_order(*message)) {
-                    latch_first_error(message_or_validation_error());
+                case InboundReceiveResult::Status::PeerClosed:
+                    handle_peer_eof();
+                    read_complete = true;
                     break;
-                }
-                if (message->is_new_open_call()) {
-                    selector_.register_call(message->stream_id());
-                }
-                std::optional<std::uint32_t> allowance;
-                if (!message->is_close_call()) {
-                    allowance = apply_verified_peer_credit_if_present(*message);
-                }
-                if (message->is_close_call()) selector_.retire_call(message->stream_id());
-                if (message->is_close_connection()) peer_close_received_ = true;
-                publish_inbound(std::move(message), allowance);
+                case InboundReceiveResult::Status::Failed:
+                    latch_first_error(*result.error);
+                    read_complete = true;
+                    break;
             }
-            if (has_terminal_error()) break;
         }
     }
 
@@ -495,12 +516,13 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
 }
 ```
 
-The receiver retains incomplete frame and inline-buffer progress across dispatches. A hangup without a fatal socket
-error still permits reading remaining bytes to establish EOF or complete a close. `EINTR` retries the operation;
-`EAGAIN` or `EWOULDBLOCK` returns control to the scheduler. A verified inbound `OpenCall` registers selector state
-before its credit is applied, while `CloseCall` retires state before its message is published. An active transmission
-owns its encoded buffers until completion or abort, and another message is selected only after that transmission
-completes.
+`InboundMessageReceiver` owns incomplete frame and inline-buffer progress across dispatches. Each call to
+`receive_next(socket)` returns at most one decoded message. It retries `EINTR`, returns `WouldBlock` for `EAGAIN` or
+`EWOULDBLOCK`, and returns `PeerClosed` only after consuming available bytes at a frame boundary; EOF in a partial
+message is a failure. EventLoop validates and handles each returned message before asking for the next, so an inbound
+`OpenCall` registers selector state before its credit is applied, and `CloseCall` retires state before publication.
+An active transmission owns its encoded buffers until completion or abort, and another message is selected only after
+that transmission completes.
 
 ### `get_next_deadline()`
 

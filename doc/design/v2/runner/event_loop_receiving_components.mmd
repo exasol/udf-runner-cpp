@@ -1,10 +1,14 @@
 flowchart LR
-    X[Socket] --> R[IncrementalReceiver]
-    R -- complete frame --> D[WireMessageDecoder]
-    D -- inline buffer plan --> R
-    R -- complete buffers --> D
-    D --> I[Inbound SPSC queue]
+    X[Socket] -->|nonblocking reads| R
+    subgraph R[InboundMessageReceiver]
+        IR[IncrementalReceiver] -->|complete frame| D[WireMessageDecoder]
+        D -->|inline buffer plan| IR
+        IR -->|complete inline buffers| D
+        IR -->|progress status| OUT[InboundReceiveResult]
+        D -->|decoded message| OUT
+    end
+    OUT -->|one result| L[EventLoop]
+    L -->|publish after call-state handling| I[Inbound SPSC queue]
     I --> C[Context]
-    D -- verified peer credit --> L[EventLoop]
-    L --> S[OutboundMessageSelector]
+    L -->|verified peer credit| S[OutboundMessageSelector]
     S --> A[CallOutboundStateInterface]

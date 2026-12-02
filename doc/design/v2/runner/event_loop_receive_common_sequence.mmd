@@ -1,14 +1,32 @@
 sequenceDiagram
     participant K as Socket
     participant L as EventLoop
+    participant M as InboundMessageReceiver
     participant R as IncrementalReceiver
     participant D as WireMessageDecoder
     participant V as Inbound call validation
 
     K-->>L: readable response bytes
-    L->>R: consume bytes
-    R-->>L: complete frame
-    L->>D: verify and decode frame
-    D-->>L: CallMessageView(stream_id, fields)
-    L->>V: validate stream ID and call ordering
-    V-->>L: validated OpenCall, active-call message, or CloseCall
+    loop receive one result at a time until WouldBlock
+        L->>M: receive_next(socket)
+        alt one decoded message is ready
+            M->>R: read and retain frame progress
+            R->>K: nonblocking read as needed
+            K-->>R: available bytes
+            R-->>M: complete frame
+            M->>D: verify frame and plan inline buffers
+            D-->>M: inline buffer plan
+            M->>R: receive planned inline buffers
+            R-->>M: complete message buffers
+            M->>D: construct inbound message
+            D-->>M: decoded InboundMessage
+            M-->>L: MessageReady(InboundMessage)
+            L->>V: validate stream ID and call ordering
+            V-->>L: validated OpenCall, active-call message, or CloseCall
+            Note over L,M: EventLoop processes this message before the next receive call
+        else socket would block before another message is ready
+            M->>R: continue from retained input
+            R-->>M: EAGAIN or EWOULDBLOCK
+            M-->>L: WouldBlock and retain partial state
+        end
+    end

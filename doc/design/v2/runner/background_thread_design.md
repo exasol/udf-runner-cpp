@@ -36,9 +36,9 @@ See the [Moodycamel queue documentation](https://github.com/cameron314/readerwri
 `EventLoop` directly uses each `Context`'s allocator pool for inbound message storage. The pool contract, allocator
 interfaces, and message-buffer release ownership are defined in the [allocator pool design](allocator_pool_design.md).
 
-`EventLoop` owns the connected non-blocking socket, frame decoder, receive buffer, pending partial writes, protocol
-connection state, transport deadlines, and both queue instances. It never calls worker code or blocks while publishing
-inbound messages. The unbounded inbound queue grows as needed; its consumer blocks only when it is empty.
+`EventLoop` owns the connected non-blocking socket, transport state, and both queue instances. It never calls worker
+code or blocks while publishing inbound messages. The unbounded inbound queue grows as needed; its consumer blocks
+only when it is empty.
 
 `BackgroundThreadImpl` owns an `EventLoop` and a `Thread` created by `ThreadFactory`. Its task runs the dedicated
 scheduler, which waits on the event loop's descriptors with `LinuxEpoll`, passes readiness events to the loop, and
@@ -72,17 +72,9 @@ scheduler computes its wait timeout from the loop's next deadline, then dispatch
 timer wakeup to the loop. A timer wakeup has no readiness events and lets the loop process expired transport
 deadlines. The scheduler owns waiting and registration refresh, while the loop owns socket and queue behavior.
 
-The loop handles socket readiness using non-blocking operations. It treats `EINTR` as retryable and `EAGAIN` or
-`EWOULDBLOCK` as a return to readiness waiting. It reads arbitrary fragments into the decoder, publishes complete
-verified messages in order, and retains incomplete bytes. It serializes outbound logical messages into frames and
-completes each partial frame before selecting another. Read and write processing are bounded per cycle so continuous
-activity in one direction does not starve the other. The [event-loop implementation](event_loop_implementation.md)
-defines control-message selection between batch slices and per-call credit reconciliation.
-
-When socket and outbound readiness arrive together, the loop records terminal socket errors first, processes readable
-socket bytes and publishes complete inbound messages, then processes outbound messages and pending writes. It rechecks
-terminal state, the outbound queue, and pending writes before sleeping again. A malformed frame and a terminal
-transport error latch the first `ErrorInfo`, stop ordinary I/O, and notify inbound waiters.
+Socket framing, receive and send ordering, and transport failure handling are specified in the
+[EventLoop implementation design](event_loop_implementation.md). The scheduler passes readiness events or timer
+wakeups to the loop and refreshes its registrations from the loop's descriptor snapshot.
 
 ## Dedicated-thread lifecycle
 
