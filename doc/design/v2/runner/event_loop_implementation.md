@@ -542,22 +542,9 @@ void EventLoop::receive_inbound_until_block_or_terminal() {
     while (!read_complete && !has_terminal_error()) {
         auto result = inbound_receiver_.receive_next(socket_);
         switch (result.status) {
-            case InboundReceiveResult::Status::MessageReady: {
-                auto message = std::move(*result.message);
-                if (!validate_stream_and_call_order(message)) {
-                    store_first_error(validation_error());
-                    break;
-                }
-                if (message.is_new_open_call()) selector_.register_call(message.stream_id());
-                std::optional<std::uint32_t> allowance;
-                if (!message.is_close_call()) {
-                    allowance = apply_verified_peer_credit_if_present(message);
-                }
-                if (message.is_close_call()) selector_.retire_call(message.stream_id());
-                if (message.is_close_connection()) peer_close_received_ = true;
-                publish_inbound(std::move(message), allowance);
+            case InboundReceiveResult::Status::MessageReady:
+                process_inbound_message(std::move(*result.message));
                 break; // Process this message before requesting the next one.
-            }
             case InboundReceiveResult::Status::WouldBlock:
                 read_complete = true;
                 break;
@@ -571,6 +558,27 @@ void EventLoop::receive_inbound_until_block_or_terminal() {
                 break;
         }
     }
+}
+```
+
+`process_inbound_message()` owns the per-message validation and state changes. It registers a new opening call before
+applying that message's peer credit, retires a closing call before publishing it, and stores the first terminal error
+when validation fails:
+
+```cpp
+void EventLoop::process_inbound_message(InboundMessage message) {
+    if (!validate_stream_and_call_order(message)) {
+        store_first_error(validation_error());
+        return;
+    }
+    if (message.is_new_open_call()) selector_.register_call(message.stream_id());
+    std::optional<std::uint32_t> allowance;
+    if (!message.is_close_call()) {
+        allowance = apply_verified_peer_credit_if_present(message);
+    }
+    if (message.is_close_call()) selector_.retire_call(message.stream_id());
+    if (message.is_close_connection()) peer_close_received_ = true;
+    publish_inbound(std::move(message), allowance);
 }
 ```
 
