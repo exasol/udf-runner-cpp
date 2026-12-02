@@ -373,21 +373,146 @@ work and releases unselected controls, batches, and active owners. A selected me
 failure because the connection is terminal; successful encoding transfers buffer ownership to
 `ActiveTransmission`.
 
-## A dispatch turn
+## EventLoop readiness methods
 
 Descriptor tokens distinguish the socket, outbound notification, and shutdown notification. Registrations use
 level-triggered readiness. Tokens remain stable for the loop's lifetime; the scheduler removes registrations before
 releasing their descriptors. The loop retains the socket object until this removal, even after transport shutdown.
 
-A dispatch turn performs the following bounded phases:
+### `descriptor_snapshot()`
 
-1. Consume the synchronized shutdown request and check expired deadlines. Record a fatal socket error before starting
-   ordinary work. A hangup flag alone still permits reading the remaining bytes to establish EOF or complete a close.
-2. Continue `IncrementalReceiver`. When a frame is complete, use `WireMessageDecoder` to verify it and plan inline
-   buffers; when those buffers are complete, use the decoder to construct the inbound message. For a new validated
-   `OpenCall`, register its selector state before applying peer credit from that message. Then publish the inbound
-   message and any resulting allowance.
-3. Drain outbound notifications, then admit queued call and stream-0 messages through `OutboundMessageSelector`.
-4. Continue `ActiveTransmission`. When it finishes, ask the selector for its next selected message, encode the
-   result, and begin its transmission.
-5. Recheck terminal state, queued work, pending writes, and deadlines, then expose the next descriptor interests.
+The socket stays registered for reads and terminal events. Writable interest is present only while an encoded
+transmission has bytes remaining. Queue and shutdown notification descriptors use stable tokens for the loop's
+lifetime.
+
+```cpp
+std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
+    auto socket_interest = EpollInterest::Readable | EpollInterest::Error | EpollInterest::Hangup;
+    if (active_transmission_.has_pending_bytes()) {
+        socket_interest |= EpollInterest::Writable;
+    }
+
+    return {
+        {socket_.file_descriptor(), socket_interest, SocketToken},
+        {outbound_queue_.notification_fd(), EpollInterest::Readable, OutboundToken},
+        {shutdown_request_.notification_fd(), EpollInterest::Readable, ShutdownToken},
+    };
+}
+```
+
+### `dispatch_ready_events(events)`
+
+The event loop handles terminal socket errors before ordinary work. When read and outbound readiness arrive together, it
+publishes complete inbound messages before admitting outbound messages. It bounds read and write work per dispatch so
+continuous activity in one direction does not starve the other. The helper names below describe component behavior;
+they do not add public methods to the interface.
+
+```cpp
+void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
+    const auto ready = classify_by_stable_token(events);
+    consume_shutdown_request_and_keep_earliest_deadline();
+
+    if (ready.socket_error && socket_.has_fatal_error()) {
+        latch_first_error(socket_.error_info());
+    }
+    if (shutdown_deadline_expired()) {
+        stop_socket_work_and_release_transmissions();
+        return;
+    }
+
+    if (!has_terminal_error() && (ready.socket_readable || ready.socket_hangup)) {
+        for (auto budget = read_budget(); budget > 0; --budget) {
+            const auto result = receiver_.read_from(socket_);
+            if (result.is_interrupted()) continue;
+            if (result.would_block()) break;
+            if (result.is_eof()) {
+                handle_eof_after_consuming_available_bytes();
+                break;
+            }
+            if (result.is_error()) {
+                latch_first_error(result.error_info());
+                break;
+            }
+
+            while (receiver_.has_complete_frame_or_inline_buffer()) {
+                const auto plan = decoder_.verify_and_plan(receiver_.input());
+                if (!plan) {
+                    latch_first_error(plan.error_info());
+                    break;
+                }
+                receiver_.consume_planned_inline_buffers(plan);
+                if (!receiver_.message_is_complete()) break;
+
+                auto message = decoder_.construct_message(receiver_.input(), plan);
+                if (!message || !validate_stream_and_call_order(*message)) {
+                    latch_first_error(message_or_validation_error());
+                    break;
+                }
+                if (message->is_new_open_call()) {
+                    selector_.register_call(message->stream_id());
+                }
+                std::optional<std::uint32_t> allowance;
+                if (!message->is_close_call()) {
+                    allowance = apply_verified_peer_credit_if_present(*message);
+                }
+                if (message->is_close_call()) selector_.retire_call(message->stream_id());
+                publish_inbound(std::move(message), allowance);
+            }
+            if (has_terminal_error()) break;
+        }
+    }
+
+    if (ready.outbound_notification) drain_outbound_notification_until_would_block();
+    while (!has_terminal_error() && outbound_queue_.try_dequeue(message)) {
+        selector_.admit(std::move(message));
+    }
+
+    auto may_write = ready.socket_writable;
+    for (auto budget = write_budget(); !has_terminal_error() && budget > 0; --budget) {
+        if (!active_transmission_ && may_select_outbound()) {
+            auto selected = selector_.next(max_frame_buffer_bytes_);
+            if (!selected) break;
+            active_transmission_ = encoder_.encode(std::move(*selected));
+            if (!active_transmission_) {
+                latch_first_error(encoder_.error_info());
+                break;
+            }
+            may_write = true; // Try the first nonblocking write immediately.
+        }
+        if (!active_transmission_ || !may_write) break;
+
+        const auto result = active_transmission_->continue_write(socket_);
+        if (result.is_interrupted()) continue;
+        if (result.would_block()) break;
+        if (result.is_error()) {
+            latch_first_error(result.error_info());
+            break;
+        }
+        if (result.is_complete()) {
+            active_transmission_.reset();
+            may_write = true; // A following frame can start only after this one completes.
+        }
+    }
+
+    if (has_terminal_error()) publish_first_terminal_result_and_stop_ordinary_io();
+    recheck_deadlines_and_queued_work();
+}
+```
+
+The receiver retains incomplete frame and inline-buffer progress across dispatches. A hangup without a fatal socket
+error still permits reading remaining bytes to establish EOF or complete a close. `EINTR` retries the operation;
+`EAGAIN` or `EWOULDBLOCK` returns control to the scheduler. A verified inbound `OpenCall` registers selector state
+before its credit is applied, while `CloseCall` retires state before its message is published. An active transmission
+owns its encoded buffers until completion or abort, and another message is selected only after that transmission
+completes.
+
+### `get_next_deadline()`
+
+The scheduler uses this absolute steady-clock deadline to bound its next readiness wait. The loop returns the earliest
+active transport or shutdown deadline, or no deadline when neither exists.
+
+```cpp
+std::optional<Clock::time_point> EventLoop::get_next_deadline() const {
+    return earliest_of(shutdown_request_.earliest_deadline(), transport_deadlines_.next());
+}
+```
