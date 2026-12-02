@@ -67,20 +67,30 @@ struct InboundReceiveResult {
     std::optional<ErrorInfo> error;        // Set only for Failed.
 };
 
-class InboundMessageReceiver {
+class InboundMessageReceiver final {
 public:
-    InboundReceiveResult receive_next(Socket& socket);
+    explicit InboundMessageReceiver(AllocatorPool& allocator_pool);
+
+    InboundMessageReceiver(const InboundMessageReceiver&) = delete;
+    InboundMessageReceiver& operator=(const InboundMessageReceiver&) = delete;
+    InboundMessageReceiver(InboundMessageReceiver&&) = delete;
+    InboundMessageReceiver& operator=(InboundMessageReceiver&&) = delete;
+
+    [[nodiscard]] InboundReceiveResult receive_next(socket::Socket& socket);
 
 private:
+    AllocatorPool& allocator_pool_; // Borrowed; Context outlives EventLoop.
     IncrementalReceiver receiver_;
     WireMessageDecoder decoder_;
+    std::shared_ptr<Allocator> current_message_allocator_;
 };
 ```
 
-The component retries `EINTR`, returns `WouldBlock` for `EAGAIN` or `EWOULDBLOCK`, and retains partial frame and
-inline-buffer progress between calls. It returns `PeerClosed` only at a message boundary; EOF in an incomplete message
-returns `Failed`. It owns any decoded message returned to EventLoop, but does not validate call ordering or change call
-state.
+The component acquires one allocator for each message from `allocator_pool_`, retains it while frame and inline buffers
+are incomplete, and transfers the resulting buffer ownership with a completed message. It retries `EINTR`, returns
+`WouldBlock` for `EAGAIN` or `EWOULDBLOCK`, and retains partial frame and inline-buffer progress between calls. It
+returns `PeerClosed` only at a message boundary; EOF in an incomplete message returns `Failed`. It does not validate
+call ordering or change call state.
 
 The diagrams split data flow at the socket. `EventLoop` invokes the selector and owns `ActiveTransmission`. The
 selector chooses a call and asks its `CallOutboundStateInterface` for a message. `EventLoop` receives only the
