@@ -4,11 +4,65 @@ This document describes socket reception, frame decoding, inline-buffer ownershi
 EventLoop state and readiness orchestration are described in the [design overview](event_loop_design_overview.md). The
 low-level protocol and data-stream rules linked there remain authoritative for wire behavior.
 
+## EventLoop inbound dispatch
+
+The overview calls these helpers when the socket is readable or hung up. Inbound messages are processed one at a time
+before the event loop asks the receiver for another:
+
+`receive_inbound_until_block_or_terminal()` handles one message at a time so call registration, credit updates, and
+retirement happen before the next received message is processed:
+
+```cpp
+void EventLoop::receive_inbound_until_block_or_terminal() {
+    bool read_complete = false;
+    while (!read_complete && !has_terminal_error()) {
+        auto result = inbound_receiver_.receive_next(socket_);
+        switch (result.status) {
+            case InboundReceiveResult::Status::MessageReady:
+                process_inbound_message(std::move(*result.message));
+                break; // Process this message before requesting the next one.
+            case InboundReceiveResult::Status::WouldBlock:
+                read_complete = true;
+                break;
+            case InboundReceiveResult::Status::PeerClosed:
+                handle_peer_eof();
+                read_complete = true;
+                break;
+            case InboundReceiveResult::Status::Failed:
+                store_first_error(*result.error);
+                read_complete = true;
+                break;
+        }
+    }
+}
+```
+
+`process_inbound_message()` owns the per-message validation and state changes. It registers a new opening call before
+applying that message's peer credit, retires a closing call before publishing it, and stores the first terminal error
+when validation fails:
+
+```cpp
+void EventLoop::process_inbound_message(InboundMessage message) {
+    if (!validate_stream_and_call_order(message)) {
+        store_first_error(validation_error());
+        return;
+    }
+    if (message.is_new_open_call()) selector_.register_call(message.stream_id());
+    std::optional<std::uint32_t> allowance;
+    if (!message.is_close_call()) {
+        allowance = apply_verified_peer_credit_if_present(message);
+    }
+    if (message.is_close_call()) selector_.retire_call(message.stream_id());
+    if (message.is_close_connection()) peer_close_received_ = true;
+    publish_inbound(std::move(message), allowance);
+}
+```
+
+## Inbound receive components
+
 ![EventLoop receiving components](event_loop_receiving_components.svg)
 
 [Mermaid source](event_loop_receiving_components.mmd)
-
-## Inbound receive components
 
 ### `InboundMessageReceiver`
 
@@ -234,63 +288,3 @@ publishing its close message and ignores later credit for that retired ID.
 
 A verified peer `CloseCall` makes the selector retire that call's state, dropping its unsent controls and batches.
 Later credit for the retired ID is ignored and does not recreate the state.
-
-## EventLoop inbound dispatch helpers
-
-The overview calls these helpers when the socket is readable or hung up. Inbound messages are processed one at a time
-before the event loop asks the receiver for another:
-
-`receive_inbound_until_block_or_terminal()` handles one message at a time so call registration, credit updates, and
-retirement happen before the next received message is processed:
-
-```cpp
-void EventLoop::receive_inbound_until_block_or_terminal() {
-    bool read_complete = false;
-    while (!read_complete && !has_terminal_error()) {
-        auto result = inbound_receiver_.receive_next(socket_);
-        switch (result.status) {
-            case InboundReceiveResult::Status::MessageReady:
-                process_inbound_message(std::move(*result.message));
-                break; // Process this message before requesting the next one.
-            case InboundReceiveResult::Status::WouldBlock:
-                read_complete = true;
-                break;
-            case InboundReceiveResult::Status::PeerClosed:
-                handle_peer_eof();
-                read_complete = true;
-                break;
-            case InboundReceiveResult::Status::Failed:
-                store_first_error(*result.error);
-                read_complete = true;
-                break;
-        }
-    }
-}
-```
-
-`process_inbound_message()` owns the per-message validation and state changes. It registers a new opening call before
-applying that message's peer credit, retires a closing call before publishing it, and stores the first terminal error
-when validation fails:
-
-```cpp
-void EventLoop::process_inbound_message(InboundMessage message) {
-    if (!validate_stream_and_call_order(message)) {
-        store_first_error(validation_error());
-        return;
-    }
-    if (message.is_new_open_call()) selector_.register_call(message.stream_id());
-    std::optional<std::uint32_t> allowance;
-    if (!message.is_close_call()) {
-        allowance = apply_verified_peer_credit_if_present(message);
-    }
-    if (message.is_close_call()) selector_.retire_call(message.stream_id());
-    if (message.is_close_connection()) peer_close_received_ = true;
-    publish_inbound(std::move(message), allowance);
-}
-```
-
-`InboundMessageReceiver` owns incomplete frame and inline-buffer progress across dispatches. Each call to
-`receive_next(socket)` returns at most one decoded message. It retries `EINTR`, returns `WouldBlock` for `EAGAIN` or
-`EWOULDBLOCK`, and returns `PeerClosed` only after consuming available bytes at a frame boundary; EOF in a partial
-message is a failure. EventLoop validates and handles each returned message before asking for the next, so an inbound
-`OpenCall` registers selector state before its credit is applied, and `CloseCall` retires state before publication.
