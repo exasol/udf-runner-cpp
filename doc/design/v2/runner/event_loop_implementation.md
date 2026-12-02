@@ -528,7 +528,7 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
     }
 
     admit_outbound_messages(ready.outbound_notification);
-    write_outbound_until_block_or_budget(ready.socket_writable);
+    write_outbound_until_would_block(ready.socket_writable);
     finish_dispatch();
 }
 ```
@@ -587,15 +587,17 @@ void EventLoop::admit_outbound_messages(bool notification_ready) {
 }
 ```
 
-`write_outbound_until_block_or_budget()` may select and immediately try a new transmission without socket-writable
-readiness. An already active transmission is continued only when the socket was reported writable. A completed frame
-must finish before another is selected:
+`write_outbound_until_would_block()` may select and immediately try a new transmission without socket-writable
+readiness. An already active transmission is continued only when the socket was reported writable. It writes the active
+frame to completion before selecting the next message, and continues until the socket would block, no message is
+selectable, or an error is latched. The selector provides per-call round-robin fairness; there is no separate
+per-dispatch write budget:
 
 ```cpp
-void EventLoop::write_outbound_until_block_or_budget(bool socket_writable) {
+void EventLoop::write_outbound_until_would_block(bool socket_writable) {
     auto may_write = socket_writable;
 
-    for (auto budget = write_budget(); !has_terminal_error() && budget > 0; --budget) {
+    while (!has_terminal_error()) {
         if (!active_transmission_ && may_select_outbound()) {
             auto selected = selector_.next(max_frame_buffer_bytes_);
             if (!selected) break;
@@ -606,7 +608,8 @@ void EventLoop::write_outbound_until_block_or_budget(bool socket_writable) {
             }
             may_write = true; // Try the first nonblocking write immediately.
         }
-        if (!active_transmission_ || !may_write) break;
+        if (!active_transmission_) break;
+        if (!may_write) break;
 
         const auto result = active_transmission_->continue_write(socket_);
         if (result.is_interrupted()) continue;

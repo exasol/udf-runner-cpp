@@ -40,7 +40,7 @@ n/a
 - #160: Specified v2 EventLoop transport components, split outbound enqueue and selection sequences, inbound
   receive pipeline and call-state sequences, defined the inbound receive component interfaces with per-message
   allocator acquisition in `IncrementalReceiver`, and split EventLoop readiness pseudocode into inbound, admission,
-  write, and finalization phases using queued `CloseConnection` for shutdown.
+  write-until-`WouldBlock`, and finalization phases using queued `CloseConnection` for shutdown.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind
