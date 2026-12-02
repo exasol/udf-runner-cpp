@@ -4,11 +4,9 @@
 
 #include <arrow/array.h>
 #include <arrow/array/data.h>
-#include <arrow/scalar.h>
 
 #include <algorithm>
 #include <limits>
-#include <stdexcept>
 
 namespace exasol::udf::v2::internal
 {
@@ -43,154 +41,162 @@ namespace
         return buffer_bytes;
     }
 
-    std::uint64_t row_buffer_bytes(const arrow::Array& array, const std::int64_t row)
+    std::uint64_t row_buffer_bytes(const arrow::Array& array, std::int64_t row);
+
+    std::uint64_t bitmap_buffer_bytes(const arrow::Array& array,
+                                      const std::int64_t row,
+                                      const bool has_value_bitmap)
     {
-        const auto type_id   = array.type_id();
-        const auto width     = array.type()->byte_width();
         const auto bit_index = array.offset() + row;
-        if (width > 0)
+        if (row != 0 && bit_index % 8 != 0)
         {
-            auto row_bytes = static_cast<std::uint64_t>(width);
-            if (array.null_count() > 0 && (row == 0 || bit_index % 8 == 0))
-            {
-                ++row_bytes;
-            }
-            return row_bytes;
+            return 0;
         }
+        return static_cast<std::uint64_t>(has_value_bitmap) +
+               static_cast<std::uint64_t>(array.null_count() > 0);
+    }
 
-        if (type_id == arrow::Type::BOOL)
-        {
-            return static_cast<std::uint64_t>(row == 0 || bit_index % 8 == 0) +
-                   static_cast<std::uint64_t>(array.null_count() > 0 &&
-                                              (row == 0 || bit_index % 8 == 0));
-        }
-
-        if (type_id == arrow::Type::STRUCT)
-        {
-            auto row_bytes = static_cast<std::uint64_t>(array.null_count() > 0 &&
-                                                        (row == 0 || bit_index % 8 == 0));
-            for (const auto& child_data : array.data()->child_data)
-            {
-                const auto child = arrow::MakeArray(child_data)->Slice(array.offset() + row, 1);
-                row_bytes += row_buffer_bytes(*child, 0);
-            }
-            return row_bytes;
-        }
-
-        if (type_id == arrow::Type::FIXED_SIZE_LIST)
-        {
-            const auto fixed_list_type =
-                std::static_pointer_cast<arrow::FixedSizeListType>(array.type());
-            auto row_bytes         = static_cast<std::uint64_t>(array.null_count() > 0 &&
-                                                                (row == 0 || bit_index % 8 == 0));
-            const auto list_size   = static_cast<std::int64_t>(fixed_list_type->list_size());
-            const auto child_start = (array.offset() + row) * list_size;
-            const auto child =
-                arrow::MakeArray(array.data()->child_data[0])->Slice(child_start, list_size);
-            for (auto child_row = std::int64_t{0}; child_row < child->length(); ++child_row)
-            {
-                row_bytes += row_buffer_bytes(*child, child_row);
-            }
-            return row_bytes;
-        }
-
-        std::int64_t list_offset_width = 0;
-        switch (type_id)
-        {
-            case arrow::Type::LIST:
-            case arrow::Type::MAP:
-                list_offset_width = 4;
-                break;
-            case arrow::Type::LARGE_LIST:
-                list_offset_width = 8;
-                break;
-            default:
-                break;
-        }
-        if (list_offset_width > 0)
-        {
-            const auto offset_index  = array.offset() + row;
-            std::int64_t child_begin = 0;
-            std::int64_t child_end   = 0;
-            if (list_offset_width == 4)
-            {
-                const auto* offsets = array.data()->buffers[1]->data_as<std::int32_t>();
-                child_begin         = offsets[offset_index];
-                child_end           = offsets[offset_index + 1];
-            }
-            else
-            {
-                const auto* offsets = array.data()->buffers[1]->data_as<std::int64_t>();
-                child_begin         = offsets[offset_index];
-                child_end           = offsets[offset_index + 1];
-            }
-
-            auto row_bytes = static_cast<std::uint64_t>(list_offset_width);
-            if (offset_index == 0)
-            {
-                row_bytes += static_cast<std::uint64_t>(list_offset_width);
-            }
-            if (array.null_count() > 0 && (row == 0 || bit_index % 8 == 0))
-            {
-                ++row_bytes;
-            }
-            const auto child = arrow::MakeArray(array.data()->child_data[0])
-                                   ->Slice(child_begin, child_end - child_begin);
-            for (auto child_row = std::int64_t{0}; child_row < child->length(); ++child_row)
-            {
-                row_bytes += row_buffer_bytes(*child, child_row);
-            }
-            return row_bytes;
-        }
-
-        std::int64_t offset_width = 0;
+    std::int64_t offset_width(const arrow::Type::type type_id)
+    {
         switch (type_id)
         {
             case arrow::Type::BINARY:
             case arrow::Type::STRING:
-                offset_width = 4;
-                break;
+            case arrow::Type::LIST:
+            case arrow::Type::MAP:
+                return 4;
             case arrow::Type::LARGE_BINARY:
             case arrow::Type::LARGE_STRING:
-                offset_width = 8;
-                break;
+            case arrow::Type::LARGE_LIST:
+                return 8;
             default:
-                break;
+                return 0;
         }
-        if (offset_width > 0)
-        {
-            const auto scalar_result = array.GetScalar(row);
-            if (!scalar_result.ok())
-            {
-                throw std::runtime_error(scalar_result.status().ToString());
-            }
-            const auto* binary_scalar =
-                dynamic_cast<const arrow::BaseBinaryScalar*>(scalar_result->get());
-            EXASOL_UDF_ASSERT(binary_scalar != nullptr);
-            auto row_bytes = static_cast<std::uint64_t>(offset_width);
-            if (row == 0)
-            {
-                row_bytes += static_cast<std::uint64_t>(offset_width);
-            }
-            if (binary_scalar->is_valid)
-            {
-                EXASOL_UDF_ASSERT(binary_scalar->value != nullptr);
-                row_bytes += static_cast<std::uint64_t>(binary_scalar->value->size());
-            }
-            if (array.null_count() > 0 && (row == 0 || bit_index % 8 == 0))
-            {
-                ++row_bytes;
-            }
-            return row_bytes;
-        }
+    }
 
-        // TODO(question): Which additional Arrow types does the runner support?
-        // Add type-specific recursive sizing for them before relying on precise
-        // per-row budgets; this fallback is only an even-share estimate.
+    struct OffsetRange
+    {
+        std::int64_t begin;
+        std::int64_t end;
+    };
+
+    template <typename Offset>
+    OffsetRange offset_range(const arrow::Array& array, const std::int64_t row)
+    {
+        const auto* offsets = array.data()->buffers[1]->data_as<Offset>();
+        const auto index    = array.offset() + row;
+        return {.begin = static_cast<std::int64_t>(offsets[index]),
+                .end   = static_cast<std::int64_t>(offsets[index + 1])};
+    }
+
+    std::uint64_t offset_buffer_bytes(const arrow::Array& array,
+                                      const std::int64_t row,
+                                      const std::int64_t width)
+    {
+        const auto first_offset = array.offset() + row == 0;
+        return static_cast<std::uint64_t>(width) * (1U + static_cast<std::uint64_t>(first_offset));
+    }
+
+    std::uint64_t nested_child_row_bytes(const std::shared_ptr<arrow::Array>& child)
+    {
+        auto total = std::uint64_t{0};
+        for (auto row = std::int64_t{0}; row < child->length(); ++row)
+        {
+            total += row_buffer_bytes(*child, row);
+        }
+        return total;
+    }
+
+    std::uint64_t struct_row_buffer_bytes(const arrow::Array& array, const std::int64_t row)
+    {
+        auto total = bitmap_buffer_bytes(array, row, false);
+        for (const auto& child_data : array.data()->child_data)
+        {
+            const auto child = arrow::MakeArray(child_data)->Slice(array.offset() + row, 1);
+            total += nested_child_row_bytes(child);
+        }
+        return total;
+    }
+
+    std::uint64_t fixed_size_list_row_buffer_bytes(const arrow::Array& array,
+                                                   const std::int64_t row)
+    {
+        const auto fixed_list_type =
+            std::static_pointer_cast<arrow::FixedSizeListType>(array.type());
+        const auto list_size   = static_cast<std::int64_t>(fixed_list_type->list_size());
+        const auto child_start = (array.offset() + row) * list_size;
+        const auto child =
+            arrow::MakeArray(array.data()->child_data[0])->Slice(child_start, list_size);
+        return bitmap_buffer_bytes(array, row, false) + nested_child_row_bytes(child);
+    }
+
+    std::uint64_t list_row_buffer_bytes(const arrow::Array& array,
+                                        const std::int64_t row,
+                                        const std::int64_t width)
+    {
+        const auto range = width == 4 ? offset_range<std::int32_t>(array, row)
+                                      : offset_range<std::int64_t>(array, row);
+        const auto child = arrow::MakeArray(array.data()->child_data[0])
+                               ->Slice(range.begin, range.end - range.begin);
+        return offset_buffer_bytes(array, row, width) + bitmap_buffer_bytes(array, row, false) +
+               nested_child_row_bytes(child);
+    }
+
+    std::uint64_t binary_row_buffer_bytes(const arrow::Array& array,
+                                          const std::int64_t row,
+                                          const std::int64_t width)
+    {
+        const auto range       = width == 4 ? offset_range<std::int32_t>(array, row)
+                                            : offset_range<std::int64_t>(array, row);
+        const auto value_bytes = static_cast<std::uint64_t>(range.end - range.begin);
+        return offset_buffer_bytes(array, row, width) + value_bytes +
+               bitmap_buffer_bytes(array, row, false);
+    }
+
+    std::uint64_t fallback_row_buffer_bytes(const arrow::Array& array, const std::int64_t row)
+    {
+        // Which other Arrow types does the runner support? Add type-specific sizing
+        // before relying on precise per-row budgets; this is an even-share estimate.
         const auto buffer_bytes = array_buffer_bytes(*array.data());
         const auto rows         = static_cast<std::uint64_t>(array.length());
         const auto row_index    = static_cast<std::uint64_t>(row);
         return buffer_bytes / rows + static_cast<std::uint64_t>(row_index < buffer_bytes % rows);
+    }
+
+    std::uint64_t row_buffer_bytes(const arrow::Array& array, const std::int64_t row)
+    {
+        const auto type_id = array.type_id();
+        const auto width   = array.type()->byte_width();
+        if (width > 0)
+        {
+            return static_cast<std::uint64_t>(width) + bitmap_buffer_bytes(array, row, false);
+        }
+
+        if (type_id == arrow::Type::BOOL)
+        {
+            return bitmap_buffer_bytes(array, row, true);
+        }
+
+        if (type_id == arrow::Type::STRUCT)
+        {
+            return struct_row_buffer_bytes(array, row);
+        }
+        if (type_id == arrow::Type::FIXED_SIZE_LIST)
+        {
+            return fixed_size_list_row_buffer_bytes(array, row);
+        }
+
+        const auto width_for_offsets = offset_width(type_id);
+        if (width_for_offsets == 0)
+        {
+            return fallback_row_buffer_bytes(array, row);
+        }
+        if (type_id == arrow::Type::LIST || type_id == arrow::Type::LARGE_LIST ||
+            type_id == arrow::Type::MAP)
+        {
+            return list_row_buffer_bytes(array, row, width_for_offsets);
+        }
+        return binary_row_buffer_bytes(array, row, width_for_offsets);
     }
 
     std::uint64_t row_buffer_bytes(const arrow::RecordBatch& record_batch, const std::int64_t row)

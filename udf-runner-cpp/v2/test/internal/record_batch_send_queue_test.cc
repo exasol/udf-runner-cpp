@@ -32,6 +32,16 @@ namespace
         queue.enqueue_batch(batch, end_of_group);
     }
 
+    void expect_slice(RecordBatchSendQueueInterface& queue,
+                      const std::int64_t expected_rows,
+                      const bool expected_end_of_group)
+    {
+        const auto slice = queue.dequeue_slice();
+        ASSERT_TRUE(slice.has_value());
+        EXPECT_EQ(slice->record_batch->num_rows(), expected_rows);
+        EXPECT_EQ(slice->is_end_of_group, expected_end_of_group);
+    }
+
     class RecordBatchSendQueueTest : public testing::Test
     {
     protected:
@@ -55,20 +65,9 @@ TEST_F(RecordBatchSendQueueTest, FirstBatchIsSplitAtConfiguredSizeAndGroupEndSta
 {
     enqueue(queue(), make_int64_batch(5), true);
 
-    const auto first = queue().dequeue_slice();
-    ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(first->record_batch->num_rows(), 2);
-    EXPECT_FALSE(first->is_end_of_group);
-
-    const auto second = queue().dequeue_slice();
-    ASSERT_TRUE(second.has_value());
-    EXPECT_EQ(second->record_batch->num_rows(), 2);
-    EXPECT_FALSE(second->is_end_of_group);
-
-    const auto last = queue().dequeue_slice();
-    ASSERT_TRUE(last.has_value());
-    EXPECT_EQ(last->record_batch->num_rows(), 1);
-    EXPECT_TRUE(last->is_end_of_group);
+    expect_slice(queue(), 2, false);
+    expect_slice(queue(), 2, false);
+    expect_slice(queue(), 1, true);
     EXPECT_TRUE(queue().empty());
 }
 
@@ -85,9 +84,7 @@ TEST_F(RecordBatchSendQueueTest, DefaultSliceSizeIsFourMiB)
     }();
     enqueue(default_queue, batch, false);
 
-    const auto slice = default_queue.dequeue_slice();
-    ASSERT_TRUE(slice.has_value());
-    EXPECT_EQ(slice->record_batch->num_rows(), 1);
+    expect_slice(default_queue, 1, false);
     EXPECT_TRUE(default_queue.empty());
 }
 
@@ -100,17 +97,11 @@ TEST_F(RecordBatchSendQueueTest, LaterBatchWaitsForCreditAndSendsOnlyCreditedRow
     EXPECT_FALSE(queue().dequeue_slice().has_value());
 
     EXPECT_EQ(queue().add_send_budget(16), 0);
-    auto first = queue().dequeue_slice();
-    ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(first->record_batch->num_rows(), 2);
-    EXPECT_FALSE(first->is_end_of_group);
+    expect_slice(queue(), 2, false);
     EXPECT_FALSE(queue().dequeue_slice().has_value());
 
     EXPECT_EQ(queue().add_send_budget(8), 0);
-    auto last = queue().dequeue_slice();
-    ASSERT_TRUE(last.has_value());
-    EXPECT_EQ(last->record_batch->num_rows(), 1);
-    EXPECT_TRUE(last->is_end_of_group);
+    expect_slice(queue(), 1, true);
     EXPECT_TRUE(queue().empty());
 }
 
@@ -148,20 +139,9 @@ TEST_F(RecordBatchSendQueueTest, SliceSizesIncludeVariableWidthOffsetsAndValidit
         arrow::schema({arrow::field("value", arrow::utf8())}), 5, {std::move(array)});
     enqueue(queue(), batch, true);
 
-    const auto first = queue().dequeue_slice();
-    ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(first->record_batch->num_rows(), 2);
-    EXPECT_FALSE(first->is_end_of_group);
-
-    const auto second = queue().dequeue_slice();
-    ASSERT_TRUE(second.has_value());
-    EXPECT_EQ(second->record_batch->num_rows(), 2);
-    EXPECT_FALSE(second->is_end_of_group);
-
-    const auto last = queue().dequeue_slice();
-    ASSERT_TRUE(last.has_value());
-    EXPECT_EQ(last->record_batch->num_rows(), 1);
-    EXPECT_TRUE(last->is_end_of_group);
+    expect_slice(queue(), 2, false);
+    expect_slice(queue(), 2, false);
+    expect_slice(queue(), 1, true);
     EXPECT_TRUE(queue().empty());
 }
 
@@ -184,20 +164,9 @@ TEST_F(RecordBatchSendQueueTest, NestedListCostsUseEachRowsChildValues)
         {std::move(array)});
     enqueue(queue(), batch, true);
 
-    const auto first = queue().dequeue_slice();
-    ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(first->record_batch->num_rows(), 2);
-    EXPECT_FALSE(first->is_end_of_group);
-
-    const auto second = queue().dequeue_slice();
-    ASSERT_TRUE(second.has_value());
-    EXPECT_EQ(second->record_batch->num_rows(), 1);
-    EXPECT_FALSE(second->is_end_of_group);
-
-    const auto last = queue().dequeue_slice();
-    ASSERT_TRUE(last.has_value());
-    EXPECT_EQ(last->record_batch->num_rows(), 2);
-    EXPECT_TRUE(last->is_end_of_group);
+    expect_slice(queue(), 2, false);
+    expect_slice(queue(), 1, false);
+    expect_slice(queue(), 2, true);
     EXPECT_TRUE(queue().empty());
 }
 
@@ -207,15 +176,8 @@ TEST_F(RecordBatchSendQueueTest, SlicedArrayAccountsForItsFullBackingBuffer)
     const auto batch  = source_batch->Slice(2, 2);
     enqueue(queue(), batch, true);
 
-    const auto first = queue().dequeue_slice();
-    ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(first->record_batch->num_rows(), 1);
-    EXPECT_FALSE(first->is_end_of_group);
-
-    const auto last = queue().dequeue_slice();
-    ASSERT_TRUE(last.has_value());
-    EXPECT_EQ(last->record_batch->num_rows(), 1);
-    EXPECT_TRUE(last->is_end_of_group);
+    expect_slice(queue(), 1, false);
+    expect_slice(queue(), 1, true);
     EXPECT_TRUE(queue().empty());
 }
 
@@ -247,15 +209,8 @@ TEST_F(RecordBatchSendQueueTest, SlicedArrayChargesItsFirstBitmapByteToTheFirstR
     const auto batch = source_batch->Slice(3, 2);
     enqueue(queue(), batch, true);
 
-    const auto first = queue().dequeue_slice();
-    ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(first->record_batch->num_rows(), 1);
-    EXPECT_FALSE(first->is_end_of_group);
-
-    const auto last = queue().dequeue_slice();
-    ASSERT_TRUE(last.has_value());
-    EXPECT_EQ(last->record_batch->num_rows(), 1);
-    EXPECT_TRUE(last->is_end_of_group);
+    expect_slice(queue(), 1, false);
+    expect_slice(queue(), 1, true);
     EXPECT_TRUE(queue().empty());
 }
 
