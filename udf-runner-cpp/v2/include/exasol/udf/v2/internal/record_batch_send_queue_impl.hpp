@@ -32,9 +32,6 @@ private:
     {
         std::shared_ptr<const arrow::RecordBatch> record_batch;
         std::vector<std::uint64_t> row_buffer_bytes;
-        std::uint64_t remaining_buffer_bytes{};
-        std::uint64_t remaining_batch_budget{};
-        std::uint64_t remaining_debt{};
         std::int64_t next_row{};
         bool is_end_of_group{};
         bool is_first_batch{};
@@ -43,6 +40,9 @@ private:
     std::deque<PendingBatch> pending_batches_;
     std::uint64_t slice_size_bytes_;
     std::uint64_t available_budget_{};
+    // Sendable credit and debt are shared across queued batches.
+    std::uint64_t queued_send_budget_{};
+    std::uint64_t queued_debt_{};
     bool first_batch_enqueued_{};
 };
 

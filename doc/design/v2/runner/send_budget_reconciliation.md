@@ -5,7 +5,7 @@
 This design describes how context-side batch admission and background-side peer credit accounting fit together. Two distinct queues are involved:
 
 1. The **cross-thread outbound queue** carries each record batch from the worker/context thread to the background I/O thread. It preserves FIFO order and transfers ownership. It does not own peer credit or debt.
-2. The **background per-call send queue** owns peer-granted credit, pending batches, and batch-level debt reconciliation. It is accessed by the background event-loop thread.
+2. The **background per-call send queue** owns peer-granted credit, pending batches, and aggregate debt reconciliation. It is accessed by the background event-loop thread.
 
 The context passes each record batch to the background queue as received. The queue calculates its total size by summing the column buffer sizes and calculates each row's cost while slicing. It accounts for value, offset, and validity buffers, and recursively sizes list, map, struct, and fixed-size-list children. Arrow slices can retain backing buffers with bytes outside their visible rows, and nested rows can share bitmap bytes, so the queue adjusts the row estimates to sum to the calculated total. Other Arrow types currently use an even-share estimate; confirm the runner's required type support before relying on precise row budgets for those types. The queue uses the total for budget accounting and returns zero-copy, row-aligned slices. Its default slice target is 4 MiB and callers can configure it through the queue constructor. A row larger than the target is indivisible and may be emitted alone as an oversized slice.
 
@@ -33,11 +33,11 @@ sequenceDiagram
 
 ## Accounting model
 
-The background send queue calculates the batch size from its Arrow column buffers. At enqueue, it consumes `min(batch size, available budget)` and records any excess as batch debt. New peer credit pays debt first, and the send queue returns only the surplus to the context. The context accumulates returned budget for later sends.
+The background send queue calculates the batch size from its Arrow column buffers. At enqueue, it consumes `min(batch size, available budget)` and adds any excess to the queue's aggregate debt. New peer credit pays that debt first, and the send queue returns only the surplus to the context. The context accumulates returned budget for later sends.
 
 Let `A` be the send queue's available budget immediately before enqueue, and `B` the batch's summed Arrow buffer size. The queue consumes `min(A, B)` and retains `A - min(A, B)` as available budget.
 
-The send queue records `B - min(A, B)` as batch-level debt. Peer credit pays queued debt in FIFO order. It emits row-aligned slices up to the configured slice target and available batch budget, including a single row that is itself larger than either limit. Credit left after paying queued debt becomes context admission budget. The end-of-group marker is set only on the final slice of a logical batch.
+The send queue records `B - min(A, B)` as aggregate queued debt and keeps sendable batch budget independently from the pending batches. Peer credit pays that debt first; credit that pays debt becomes available to dequeue slices, while surplus credit becomes context admission budget. Slices use the shared sendable budget in FIFO batch order, up to the configured slice target. A single row larger than either limit can be emitted alone. Any row-boundary overshoot for a non-first batch reduces aggregate queued debt; the first batch retains the protocol's no-credit exception. The end-of-group marker is set only on the final slice of a logical batch.
 
 The first logical batch in a direction retains the protocol's existing no-credit exception and does not create debt. Empty batches have a zero buffer size and consume no byte credit.
 

@@ -105,13 +105,41 @@ TEST_F(RecordBatchSendQueueTest, LaterBatchWaitsForCreditAndSendsOnlyCreditedRow
     EXPECT_TRUE(queue().empty());
 }
 
+TEST_F(RecordBatchSendQueueTest, SharedBudgetPaysDebtAcrossQueuedBatches)
+{
+    enqueue(queue(), make_int64_batch(1), false);
+    ASSERT_TRUE(queue().dequeue_slice().has_value());
+
+    enqueue(queue(), make_int64_batch(3), false);
+    enqueue(queue(), make_int64_batch(2), true);
+    EXPECT_FALSE(queue().dequeue_slice().has_value());
+
+    EXPECT_EQ(queue().add_send_budget(24), 0);
+    expect_slice(queue(), 2, false);
+    expect_slice(queue(), 1, false);
+    EXPECT_FALSE(queue().dequeue_slice().has_value());
+
+    EXPECT_EQ(queue().add_send_budget(16), 0);
+    expect_slice(queue(), 2, true);
+    EXPECT_TRUE(queue().empty());
+}
+
 TEST_F(RecordBatchSendQueueTest, ZeroRowBatchCanBeDequeuedWithoutCredit)
 {
-    enqueue(queue(), make_int64_batch(0), true);
+    EXPECT_EQ(queue().add_send_budget(8), 8);
+    const auto empty_batch = make_int64_batch(5)->Slice(0, 0);
+    enqueue(queue(), empty_batch, true);
+    EXPECT_EQ(queue().available_budget(), 8);
+
     const auto slice = queue().dequeue_slice();
     ASSERT_TRUE(slice.has_value());
     EXPECT_EQ(slice->record_batch->num_rows(), 0);
     EXPECT_TRUE(slice->is_end_of_group);
+    EXPECT_EQ(queue().available_budget(), 8);
+    EXPECT_TRUE(queue().empty());
+
+    enqueue(queue(), make_int64_batch(1), true);
+    expect_slice(queue(), 1, true);
     EXPECT_TRUE(queue().empty());
 }
 

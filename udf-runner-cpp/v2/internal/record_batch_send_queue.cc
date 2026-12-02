@@ -251,22 +251,23 @@ void RecordBatchSendQueueImpl::enqueue_batch(
 {
     EXASOL_UDF_ASSERT(record_batch != nullptr);
 
-    const auto serialized_buffer_bytes = record_batch_buffer_bytes(*record_batch);
-    const auto consumed_budget_bytes   = std::min(serialized_buffer_bytes, available_budget_);
+    const auto serialized_buffer_bytes =
+        record_batch->num_rows() == 0 ? std::uint64_t{0} : record_batch_buffer_bytes(*record_batch);
+    const auto consumed_budget_bytes = std::min(serialized_buffer_bytes, available_budget_);
     auto row_costs = record_batch_row_buffer_bytes(*record_batch, serialized_buffer_bytes);
 
     const bool is_first_batch = !first_batch_enqueued_;
-    const auto batch_debt =
-        is_first_batch ? std::uint64_t{0} : serialized_buffer_bytes - consumed_budget_bytes;
+    if (!is_first_batch)
+    {
+        queued_debt_ += serialized_buffer_bytes - consumed_budget_bytes;
+    }
+    queued_send_budget_ += consumed_budget_bytes;
 
-    pending_batches_.push_back({.record_batch           = record_batch,
-                                .row_buffer_bytes       = std::move(row_costs),
-                                .remaining_buffer_bytes = serialized_buffer_bytes,
-                                .remaining_batch_budget = consumed_budget_bytes,
-                                .remaining_debt         = batch_debt,
-                                .next_row               = 0,
-                                .is_end_of_group        = is_end_of_group,
-                                .is_first_batch         = is_first_batch});
+    pending_batches_.push_back({.record_batch     = record_batch,
+                                .row_buffer_bytes = std::move(row_costs),
+                                .next_row         = 0,
+                                .is_end_of_group  = is_end_of_group,
+                                .is_first_batch   = is_first_batch});
     available_budget_ -= consumed_budget_bytes;
     first_batch_enqueued_ = true;
 }
@@ -274,17 +275,10 @@ void RecordBatchSendQueueImpl::enqueue_batch(
 std::uint32_t RecordBatchSendQueueImpl::add_send_budget(const std::uint32_t budget_bytes) noexcept
 {
     auto remaining_credit = static_cast<std::uint64_t>(budget_bytes);
-    for (auto& pending_batch : pending_batches_)
-    {
-        const auto debt_paid = std::min(remaining_credit, pending_batch.remaining_debt);
-        pending_batch.remaining_debt -= debt_paid;
-        pending_batch.remaining_batch_budget += debt_paid;
-        remaining_credit -= debt_paid;
-        if (remaining_credit == 0)
-        {
-            break;
-        }
-    }
+    const auto debt_paid  = std::min(remaining_credit, queued_debt_);
+    queued_debt_ -= debt_paid;
+    queued_send_budget_ += debt_paid;
+    remaining_credit -= debt_paid;
 
     const auto max_budget   = std::numeric_limits<std::uint64_t>::max();
     const auto added_budget = std::min(remaining_credit, max_budget - available_budget_);
@@ -310,11 +304,12 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
                                 .is_end_of_group = is_end_of_group};
     }
 
-    const auto slice_limit =
-        pending_batch.is_first_batch
-            ? slice_size_bytes_
-            : std::min(slice_size_bytes_, pending_batch.remaining_batch_budget);
-    if (slice_limit == 0 && pending_batch.remaining_buffer_bytes > 0)
+    const auto slice_limit = pending_batch.is_first_batch
+                                 ? slice_size_bytes_
+                                 : std::min(slice_size_bytes_, queued_send_budget_);
+    if (slice_limit == 0 &&
+        pending_batch.row_buffer_bytes[static_cast<std::size_t>(pending_batch.next_row)] > 0 &&
+        !pending_batch.is_first_batch)
     {
         return std::nullopt;
     }
@@ -343,19 +338,16 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
     }
 
     pending_batch.next_row += slice_rows;
-    pending_batch.remaining_buffer_bytes -= slice_buffer_bytes;
     const bool is_final_slice  = pending_batch.next_row == num_rows;
     const bool is_end_of_group = is_final_slice && pending_batch.is_end_of_group;
-    EXASOL_UDF_ASSERT(!is_final_slice || pending_batch.remaining_buffer_bytes == 0);
-    auto record_batch_slice = pending_batch.record_batch->Slice(first_row, slice_rows);
+    auto record_batch_slice    = pending_batch.record_batch->Slice(first_row, slice_rows);
 
-    const auto consumed_budget = std::min(slice_buffer_bytes, pending_batch.remaining_batch_budget);
-    pending_batch.remaining_batch_budget -= consumed_budget;
+    const auto consumed_budget = std::min(slice_buffer_bytes, queued_send_budget_);
+    queued_send_budget_ -= consumed_budget;
     if (!pending_batch.is_first_batch)
     {
-        const auto forgiven_debt =
-            std::min(slice_buffer_bytes - consumed_budget, pending_batch.remaining_debt);
-        pending_batch.remaining_debt -= forgiven_debt;
+        const auto forgiven_debt = std::min(slice_buffer_bytes - consumed_budget, queued_debt_);
+        queued_debt_ -= forgiven_debt;
     }
 
     if (is_final_slice)
