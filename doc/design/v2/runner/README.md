@@ -29,8 +29,12 @@ Arrow C Data Interface.
   the initial dedicated-thread implementation of `BackgroundThreadInterface`.
 - [background_thread_event_loop_interaction.md](background_thread_event_loop_interaction.md) traces how
   `BackgroundThreadImpl` schedules and delegates work to `EventLoop`.
-- [event_loop_implementation.md](event_loop_implementation.md) specifies EventLoop transport components, outbound
-  selection, per-call credit handoff, and dispatch ordering.
+- [event_loop_design_overview.md](event_loop_design_overview.md) specifies shared EventLoop components, readiness,
+  and dispatch ordering.
+- [event_loop_write_path_design.md](event_loop_write_path_design.md) specifies outbound admission, selection, encoding,
+  and transmission.
+- [event_loop_read_path_design.md](event_loop_read_path_design.md) specifies inbound reception, decoding, buffer
+  ownership, and call handling.
 - [allocator_pool_design.md](allocator_pool_design.md) defines the per-Context allocator pool, allocator interfaces,
   and message-buffer release ownership used by the event loop.
 - [thread_factory_design.md](thread_factory_design.md) defines the internal thread abstraction used for background
