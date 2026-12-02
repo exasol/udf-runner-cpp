@@ -242,4 +242,97 @@ TEST_F(RecordBatchSendQueueTest, SlicedArrayChargesItsFirstBitmapByteToTheFirstR
     EXPECT_TRUE(queue().empty());
 }
 
+TEST_F(RecordBatchSendQueueTest, RecursiveRowSizingHandlesStructAndFixedSizeList)
+{
+    arrow::Int64Builder struct_child_builder;
+    ASSERT_TRUE(struct_child_builder.AppendValues({1, 2, 3}).ok());
+    std::shared_ptr<arrow::Array> struct_child;
+    ASSERT_TRUE(struct_child_builder.Finish(&struct_child).ok());
+    const auto struct_type = arrow::struct_({arrow::field("child", arrow::int64())});
+    auto struct_array      = arrow::StructArray::Make({struct_child}, struct_type->fields());
+    ASSERT_TRUE(struct_array.ok());
+
+    arrow::Int64Builder list_child_builder;
+    ASSERT_TRUE(list_child_builder.AppendValues({4, 5, 6, 7, 8, 9}).ok());
+    std::shared_ptr<arrow::Array> list_child;
+    ASSERT_TRUE(list_child_builder.Finish(&list_child).ok());
+    auto fixed_list_array = arrow::FixedSizeListArray::FromArrays(list_child, 2);
+    ASSERT_TRUE(fixed_list_array.ok());
+
+    auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("struct", struct_type),
+                       arrow::field("fixed_list", arrow::fixed_size_list(arrow::int64(), 2))}),
+        3, {struct_array.ValueOrDie(), fixed_list_array.ValueOrDie()});
+    enqueue(queue(), batch, true);
+
+    auto rows = std::int64_t{0};
+    while (const auto slice = queue().dequeue_slice())
+    {
+        rows += slice->record_batch->num_rows();
+    }
+    EXPECT_EQ(rows, 3);
+    EXPECT_TRUE(queue().empty());
+}
+
+TEST_F(RecordBatchSendQueueTest, LargeStringAndDictionaryUseTheirRowCosts)
+{
+    arrow::LargeStringBuilder large_string_builder;
+    ASSERT_TRUE(large_string_builder.Append("a").ok());
+    ASSERT_TRUE(large_string_builder.Append("longer").ok());
+    ASSERT_TRUE(large_string_builder.AppendNull().ok());
+    std::shared_ptr<arrow::Array> large_string_array;
+    ASSERT_TRUE(large_string_builder.Finish(&large_string_array).ok());
+
+    arrow::Int8Builder index_builder;
+    ASSERT_TRUE(index_builder.AppendValues({0, 1, 0}).ok());
+    std::shared_ptr<arrow::Array> indices;
+    ASSERT_TRUE(index_builder.Finish(&indices).ok());
+    arrow::StringBuilder dictionary_builder;
+    ASSERT_TRUE(dictionary_builder.Append("first").ok());
+    ASSERT_TRUE(dictionary_builder.Append("second").ok());
+    std::shared_ptr<arrow::Array> dictionary;
+    ASSERT_TRUE(dictionary_builder.Finish(&dictionary).ok());
+    auto dictionary_array = arrow::DictionaryArray::FromArrays(
+        arrow::dictionary(arrow::int8(), arrow::utf8()), indices, dictionary);
+    ASSERT_TRUE(dictionary_array.ok());
+
+    auto batch = arrow::RecordBatch::Make(
+        arrow::schema(
+            {arrow::field("large_string", arrow::large_utf8()),
+             arrow::field("dictionary", arrow::dictionary(arrow::int8(), arrow::utf8()))}),
+        3, {large_string_array, dictionary_array.ValueOrDie()});
+    enqueue(queue(), batch, true);
+
+    auto rows = std::int64_t{0};
+    while (const auto slice = queue().dequeue_slice())
+    {
+        rows += slice->record_batch->num_rows();
+    }
+    EXPECT_EQ(rows, 3);
+    EXPECT_TRUE(queue().empty());
+}
+
+TEST_F(RecordBatchSendQueueTest, LargeListUsesEightByteOffsetsAndRecursiveChildCosts)
+{
+    auto values_builder = std::make_shared<arrow::Int64Builder>();
+    arrow::LargeListBuilder builder(arrow::default_memory_pool(), values_builder);
+    ASSERT_TRUE(builder.Append().ok());
+    ASSERT_TRUE(builder.Append().ok());
+    ASSERT_TRUE(values_builder->AppendValues({1, 2, 3}).ok());
+    ASSERT_TRUE(builder.Append().ok());
+    std::shared_ptr<arrow::Array> array;
+    ASSERT_TRUE(builder.Finish(&array).ok());
+    auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("values", arrow::large_list(arrow::int64()))}), 3, {array});
+    enqueue(queue(), batch, true);
+
+    auto rows = std::int64_t{0};
+    while (const auto slice = queue().dequeue_slice())
+    {
+        rows += slice->record_batch->num_rows();
+    }
+    EXPECT_EQ(rows, 3);
+    EXPECT_TRUE(queue().empty());
+}
+
 } // namespace exasol::udf::v2::internal
