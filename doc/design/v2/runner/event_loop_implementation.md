@@ -79,7 +79,6 @@ reads the other's mutable transport or dispatch state directly.
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |
 | Inbound blocking SPSC queue | Scheduler produces; Context consumes |
 | Staged inbound message and observed terminal result | Loop's Context-facing endpoint; Context thread only |
-| Shutdown request and earliest requested deadline | Synchronized request slot, with its own notification fd |
 | Allocator pool | Context owns it and keeps it alive until loop execution has ended |
 
 `BackgroundThreadImpl` forwards Context-facing calls; staging belongs to the loop's Context-facing endpoint so direct
@@ -365,8 +364,8 @@ Later credit for the retired ID is ignored and does not recreate it. A selected 
 `CloseConnection` is the last accepted connection message. The selector makes it eligible only after its call states
 report no pending work. Because `EventLoop` asks for another selection only after the active transmission completes,
 the close cannot pass an active frame. While it waits, the selector continues to serve ready calls despite stream-0
-priority. On shutdown deadline expiry the loop releases the selector and active transmission without sending the
-close ahead of blocked work. Once the close frame completes, it sends no ordinary traffic.
+priority. Once the close frame completes, the loop sends no ordinary traffic and waits for the peer's close message to
+complete the exchange.
 
 Conversion, slicing, or encoding failure latches the loop's first terminal error. The loop stops ordinary socket
 work and releases unselected controls, batches, and active owners. A selected message is not retried after an encoder
@@ -375,14 +374,15 @@ failure because the connection is terminal; successful encoding transfers buffer
 
 ## EventLoop readiness methods
 
-Descriptor tokens distinguish the socket, outbound notification, and shutdown notification. Registrations use
-level-triggered readiness. Tokens remain stable for the loop's lifetime; the scheduler removes registrations before
-releasing their descriptors. The loop retains the socket object until this removal, even after transport shutdown.
+Descriptor tokens distinguish the socket and outbound notification. Registrations use level-triggered readiness.
+Tokens remain stable for the loop's lifetime; the scheduler removes registrations before releasing their descriptors.
+The loop retains the socket object until this removal, even after transport shutdown. Connection shutdown enters
+through the outbound queue as `CloseConnection`; there is no separate shutdown request or notification descriptor.
 
 ### `descriptor_snapshot()`
 
 The socket stays registered for reads and terminal events. Writable interest is present only while an encoded
-transmission has bytes remaining. Queue and shutdown notification descriptors use stable tokens for the loop's
+transmission has bytes remaining. The outbound queue notification descriptor uses a stable token for the loop's
 lifetime.
 
 ```cpp
@@ -395,7 +395,6 @@ std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
     return {
         {socket_.file_descriptor(), socket_interest, SocketToken},
         {outbound_queue_.notification_fd(), EpollInterest::Readable, OutboundToken},
-        {shutdown_request_.notification_fd(), EpollInterest::Readable, ShutdownToken},
     };
 }
 ```
@@ -410,14 +409,9 @@ they do not add public methods to the interface.
 ```cpp
 void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
     const auto ready = classify_by_stable_token(events);
-    consume_shutdown_request_and_keep_earliest_deadline();
 
     if (ready.socket_error && socket_.has_fatal_error()) {
         latch_first_error(socket_.error_info());
-    }
-    if (shutdown_deadline_expired()) {
-        stop_socket_work_and_release_transmissions();
-        return;
     }
 
     if (!has_terminal_error() && (ready.socket_readable || ready.socket_hangup)) {
@@ -456,6 +450,7 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
                     allowance = apply_verified_peer_credit_if_present(*message);
                 }
                 if (message->is_close_call()) selector_.retire_call(message->stream_id());
+                if (message->is_close_connection()) peer_close_received_ = true;
                 publish_inbound(std::move(message), allowance);
             }
             if (has_terminal_error()) break;
@@ -495,7 +490,8 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
     }
 
     if (has_terminal_error()) publish_first_terminal_result_and_stop_ordinary_io();
-    recheck_deadlines_and_queued_work();
+    if (peer_close_received_ && close_exchange_is_complete()) stop_connection_io();
+    recheck_transport_deadlines_and_outbound_work();
 }
 ```
 
@@ -509,10 +505,11 @@ completes.
 ### `get_next_deadline()`
 
 The scheduler uses this absolute steady-clock deadline to bound its next readiness wait. The loop returns the earliest
-active transport or shutdown deadline, or no deadline when neither exists.
+active transport deadline, or no deadline when none exists. A `CloseConnection` message initiates shutdown through the
+outbound queue; it does not add a separate shutdown deadline.
 
 ```cpp
 std::optional<Clock::time_point> EventLoop::get_next_deadline() const {
-    return earliest_of(shutdown_request_.earliest_deadline(), transport_deadlines_.next());
+    return transport_deadlines_.next();
 }
 ```
