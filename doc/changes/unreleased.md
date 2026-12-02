@@ -42,7 +42,8 @@ n/a
   allocator acquisition and partial inline-buffer retention in `IncrementalReceiver`, including completed-buffer
   result transfer, documented `InboundMessageReceiver::receive_next()` with frame-plan and pending-message helpers,
   extracted inbound message handling, and split the EventLoop design into overview, write-path, and read-path
-  documents with readiness pseudocode, explicit first-error storage, and queued `CloseConnection` shutdown.
+  documents with readiness pseudocode, a C++ pseudocode sketch for `CallOutboundState::admit()`, explicit first-error
+  storage, and queued `CloseConnection` shutdown.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind

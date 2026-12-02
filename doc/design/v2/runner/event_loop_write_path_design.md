@@ -34,24 +34,38 @@ when selecting a slice, as assumed from
 queueing, encoding, and partial writes.
 
 `CallOutboundState::admit()` moves the built message into scheduler-owned state. It divides control fields by their
-send eligibility and transfers the optional record batch to `RecordBatchSendQueueInterface`:
+send eligibility and transfers the optional record batch to `RecordBatchSendQueueInterface`. The helper names below
+are illustrative; they represent move-out operations on the accepted builder and `CallMessage`:
 
-```text
-CallOutboundState::admit(accepted_builder, batch_metadata):
-    message = move accepted_builder.take_message()
-    parts = split message into pending controls, terminal controls, state updates, and optional batch:
-        pending_controls: OpenCall, DataSchema, Payloads, Reset,
-                          next_send_budget_in_bytes, nonterminal Error
-        terminal_controls: CloseCall with terminal Error
+```cpp
+void CallOutboundState::admit(OutboundMessage&& outbound) {
+    auto builder = take_call_builder(std::move(outbound));
+    CallMessage message = std::move(*builder).take_message();
+    // Split pending controls (OpenCall, DataSchema, Payloads, Reset,
+    // next_send_budget_in_bytes, nonterminal Error) from terminal controls
+    // (CloseCall with terminal Error), state updates, and the optional batch.
+    CallMessageParts parts = split_for_outbound(std::move(message));
 
-    if parts.batch exists:
-        wrapped_batch = RecordBatchWrapper(move parts.batch)
-        send_queue.enqueue_batch(wrapped_batch, batch_metadata.total_bytes,
-                                 batch_metadata.consumed_budget,
-                                 batch_metadata.is_end_of_group)
+    if (parts.record_batch) {
+        RecordBatchWrapper batch(std::move(*parts.record_batch));
+        send_queue_->enqueue_batch(std::move(batch), parts.batch_metadata.total_bytes,
+                                   parts.batch_metadata.consumed_budget,
+                                   parts.batch_metadata.is_end_of_group);
+    }
 
-    update outbound schema and local close state from parts.state_updates
-    append each nonempty fragment to its FIFO, preserving admission order
+    apply_state_updates(std::move(parts.state_updates));
+    append_nonempty(pending_controls_, std::move(parts.pending_controls));
+    append_nonempty(terminal_controls_, std::move(parts.terminal_controls));
+}
+
+void CallOutboundState::append_nonempty(std::deque<CallMessage>& queue,
+                                        std::vector<CallMessage>&& fragments) {
+    for (CallMessage& fragment : fragments) {
+        if (!fragment.empty()) {
+            queue.push_back(std::move(fragment));
+        }
+    }
+}
 ```
 
 `pending_controls` and `terminal_controls` are separate `std::deque<CallMessage>` queues. Every pending control is
