@@ -30,7 +30,7 @@ choices below are runner implementation policy.
 
 ## Transport components
 
-`EventLoop` coordinates five scheduler-side components. `InboundMessageReceiver` composes incremental socket receive
+`EventLoop` coordinates seven scheduler-side components. `InboundMessageReceiver` composes incremental socket receive
 and decoding; the outbound encoder converts selected messages without doing socket I/O:
 
 | Component | Responsibility | Owns |
@@ -39,7 +39,9 @@ and decoding; the outbound encoder converts selected messages without doing sock
 | `CallOutboundState` | Chooses the next control message or batch slice for one call | Outbound schema, pending controls, and one `RecordBatchSendQueueInterface` |
 | `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
-| `InboundMessageReceiver` | Reads the socket and coordinates frame reception, wire verification, inline-buffer reception, and message construction | `IncrementalReceiver`, `WireMessageDecoder`, partial frame and buffer progress, allocator, and unpublished inline buffers |
+| `InboundMessageReceiver` | Coordinates frame reception, wire verification, inline-buffer reception, and message construction | `IncrementalReceiver`, `WireMessageDecoder`, and pending decoded frame plan |
+| `IncrementalReceiver` | Reads framed bytes and planned inline buffers from the socket | `AllocatorPool` reference, partial frame and buffer progress, current message allocator, and unpublished inline buffers |
+| `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and creates typed inbound messages | No socket state; owns only temporary protocol-decoding state |
 
 ### Sending
 
@@ -60,6 +62,19 @@ handoffs. The socket remains owned by `EventLoop` and is passed by reference. `r
 wire-decoded message, or reports that the socket would block, has closed, or failed:
 
 ```cpp
+enum class ReceiveStatus { Complete, WouldBlock, PeerClosed, Failed };
+
+struct InlineBufferPlan {
+    std::vector<std::size_t> sizes; // In wire order; derived from verified frame metadata.
+};
+
+struct DecodedFramePlan {
+    std::shared_ptr<const protocol::DecodedFrame> frame;
+    InlineBufferPlan inline_buffers;
+};
+
+class ReceivedInlineBuffers; // Ordered buffers that own their allocator-backed storage.
+
 struct InboundReceiveResult {
     enum class Status { MessageReady, WouldBlock, PeerClosed, Failed };
     Status status;
@@ -79,18 +94,74 @@ public:
     [[nodiscard]] InboundReceiveResult receive_next(socket::Socket& socket);
 
 private:
-    AllocatorPool& allocator_pool_; // Borrowed; Context outlives EventLoop.
     IncrementalReceiver receiver_;
     WireMessageDecoder decoder_;
-    std::shared_ptr<Allocator> current_message_allocator_;
+    std::optional<DecodedFramePlan> pending_frame_plan_;
 };
 ```
 
-The component acquires one allocator for each message from `allocator_pool_`, retains it while frame and inline buffers
-are incomplete, and transfers the resulting buffer ownership with a completed message. It retries `EINTR`, returns
-`WouldBlock` for `EAGAIN` or `EWOULDBLOCK`, and retains partial frame and inline-buffer progress between calls. It
-returns `PeerClosed` only at a message boundary; EOF in an incomplete message returns `Failed`. It does not validate
-call ordering or change call state.
+`IncrementalReceiver` owns transport progress only. It reads the 4-byte length prefix and frame bytes, then reads the
+inline buffers requested by the decoder. Each operation preserves partial progress when it returns `WouldBlock`:
+
+```cpp
+class IncrementalReceiver final {
+public:
+    explicit IncrementalReceiver(AllocatorPool& allocator_pool);
+
+    // PeerClosed is reported only at a message boundary; EOF mid-message is Failed.
+    [[nodiscard]] ReceiveStatus receive_frame(socket::Socket& socket, std::vector<std::uint8_t>& frame,
+                                              ErrorInfo& error);
+    // EOF while reading planned inline buffers is Failed.
+    [[nodiscard]] ReceiveStatus receive_inline_buffers(socket::Socket& socket, const InlineBufferPlan& plan,
+                                                       ReceivedInlineBuffers& buffers, ErrorInfo& error);
+
+private:
+    AllocatorPool& allocator_pool_; // Borrowed; Context outlives EventLoop.
+    std::shared_ptr<Allocator> current_message_allocator_;
+    // Retains prefix/frame read offsets, then inline-buffer index and byte offset.
+};
+```
+
+`InboundMessageReceiver` passes its `AllocatorPool` to `IncrementalReceiver` at construction. On the first byte of a new
+frame, `IncrementalReceiver` acquires one allocator for that message, retains it while input is incomplete, and uses it
+to allocate the inline buffers requested by the decoder. The allocator is an internal detail of the receiver and is
+not passed into `receive_inline_buffers()`. `ReceivedInlineBuffers` is an ordered, owning collection of those buffers.
+`receive_inline_buffers()` must be called with the same plan until it completes; it returns `WouldBlock` without
+discarding progress. On completion, it transfers buffer release ownership and releases its current allocator. A new
+frame may be read only after the current message's inline buffers are complete.
+
+`WireMessageDecoder` owns protocol interpretation but performs no socket I/O. It verifies the complete frame, derives
+the inline-buffer plan from its metadata, and constructs the typed message after the buffers arrive:
+
+```cpp
+struct FrameDecodeResult {
+    std::optional<DecodedFramePlan> plan; // Empty if verification or metadata validation failed.
+    std::optional<ErrorInfo> error;
+};
+
+struct MessageDecodeResult {
+    std::optional<InboundMessage> message; // Empty if message construction failed.
+    std::optional<ErrorInfo> error;
+};
+
+class WireMessageDecoder final {
+public:
+    [[nodiscard]] FrameDecodeResult decode_frame(std::span<const std::uint8_t> bytes) const;
+    [[nodiscard]] MessageDecodeResult make_message(
+        DecodedFramePlan plan, ReceivedInlineBuffers buffers) const;
+};
+```
+
+`decode_frame()` checks the FlatBuffer structure, supported buffer transport, buffer count and lengths, and total
+message-size constraints before the receiver allocates inline buffers. `make_message()` attaches those buffers to the
+call or control view so their ownership follows the published `InboundMessage`. A frame with no inline buffers can be
+turned into a message immediately.
+
+`InboundMessageReceiver` retains `pending_frame_plan_` across calls until the inline buffers are complete. It passes the
+same plan to `receive_inline_buffers()` on each retry, then clears the pending plan after constructing the message.
+`IncrementalReceiver` retries `EINTR`, returns `WouldBlock` for `EAGAIN` or `EWOULDBLOCK`, retains partial frame and
+inline-buffer progress between calls, and transfers the completed buffers' release ownership with the message. It does
+not validate call ordering or change call state.
 
 The diagrams split data flow at the socket. `EventLoop` invokes the selector and owns `ActiveTransmission`. The
 selector chooses a call and asks its `CallOutboundStateInterface` for a message. `EventLoop` receives only the
@@ -111,7 +182,7 @@ reads the other's mutable transport or dispatch state directly.
 | State | Owner and access |
 | --- | --- |
 | Connected nonblocking `socket::Socket` | Loop; scheduler thread only |
-| `InboundMessageReceiver`, including `IncrementalReceiver`, `WireMessageDecoder`, and current message allocator | Loop; scheduler thread only |
+| `InboundMessageReceiver`, `IncrementalReceiver`, and `WireMessageDecoder` | Loop; scheduler thread only |
 | `OutboundMessageSelector` and its `CallOutboundState` instances | Loop; scheduler thread only |
 | `WireMessageEncoder` and `ActiveTransmission` | Loop; scheduler thread only |
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |
