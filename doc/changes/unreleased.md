@@ -43,7 +43,8 @@ n/a
   result transfer, documented `InboundMessageReceiver::receive_next()` with frame-plan and pending-message helpers,
   extracted inbound message handling, and split the EventLoop design into overview, write-path, and read-path
   documents with readiness pseudocode, a C++ pseudocode sketch for `CallOutboundState::admit()`, explicit first-error
-  storage, queued `CloseConnection` shutdown, and write-path sections ordered as dispatch, selector, then call state.
+  storage, queued `CloseConnection` shutdown, write-path sections ordered as dispatch, selector, then call state, and
+  inbound Arrow pool buffers with collection-level allocator lifetime ownership.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind

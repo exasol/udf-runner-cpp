@@ -40,7 +40,7 @@ and decoding; the outbound encoder converts selected messages without doing sock
 | `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
 | `InboundMessageReceiver` | Coordinates frame reception, wire verification, inline-buffer reception, and message construction | `IncrementalReceiver`, `WireMessageDecoder`, and pending decoded frame plan |
-| `IncrementalReceiver` | Reads framed bytes and planned inline buffers from the socket | `AllocatorPool` reference, partial frame and buffer progress, current message allocator, and partially received inline buffers |
+| `IncrementalReceiver` | Reads framed bytes and planned inline buffers from the socket | Pool reference, partial read progress, current message allocator, and incomplete Arrow pool buffers |
 | `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and creates typed inbound messages | No socket state; owns only temporary protocol-decoding state |
 
 See the [write path design](event_loop_write_path_design.md) and

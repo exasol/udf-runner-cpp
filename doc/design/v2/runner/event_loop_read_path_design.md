@@ -82,7 +82,31 @@ struct DecodedFramePlan {
     InlineBufferPlan inline_buffers;
 };
 
-class ReceivedInlineBuffers; // Ordered buffers that own their allocator-backed storage.
+class MessageBufferReleaser;
+namespace arrow {
+class Buffer;
+}
+
+class ReceivedInlineBuffers final {
+public:
+    // Empty for global-lifetime allocators or when the collection has no buffers.
+    explicit ReceivedInlineBuffers(std::shared_ptr<MessageBufferReleaser> allocator_lifetime = {});
+    ~ReceivedInlineBuffers(); // Defined where arrow::Buffer is complete.
+
+    ReceivedInlineBuffers(const ReceivedInlineBuffers&) = delete;
+    ReceivedInlineBuffers& operator=(const ReceivedInlineBuffers&) = delete;
+    ReceivedInlineBuffers(ReceivedInlineBuffers&&) noexcept;
+    ReceivedInlineBuffers& operator=(ReceivedInlineBuffers&&) noexcept;
+
+    void push_back(std::unique_ptr<arrow::Buffer>&& buffer);
+    [[nodiscard]] std::size_t size() const noexcept;
+    [[nodiscard]] const arrow::Buffer& operator[](std::size_t index) const;
+
+private:
+    // Declared first so buffers are destroyed before their allocator lifetime owner.
+    std::shared_ptr<MessageBufferReleaser> allocator_lifetime_;
+    std::vector<std::unique_ptr<arrow::Buffer>> buffers_; // Wire order; allocated from one message allocator.
+};
 
 struct InboundReceiveResult {
     enum class Status { MessageReady, WouldBlock, PeerClosed, Failed };
@@ -97,8 +121,8 @@ struct InlineBufferReceiveResult {
     std::unique_ptr<ReceivedInlineBuffers> completed_buffers; // Set only for Complete.
     std::optional<ErrorInfo> error; // Set only for Failed.
 
-    ~InlineBufferReceiveResult(); // Defined where ReceivedInlineBuffers is complete.
-    InlineBufferReceiveResult(InlineBufferReceiveResult&&);
+    ~InlineBufferReceiveResult() = default;
+    InlineBufferReceiveResult(InlineBufferReceiveResult&&) = default;
 };
 
 class InboundMessageReceiver final {
@@ -129,7 +153,7 @@ inline buffers requested by the decoder. Each operation preserves partial progre
 class IncrementalReceiver final {
 public:
     explicit IncrementalReceiver(AllocatorPool& allocator_pool);
-    ~IncrementalReceiver(); // Defined where ReceivedInlineBuffers is complete.
+    ~IncrementalReceiver() = default;
 
     // PeerClosed is reported only at a message boundary; EOF mid-message is Failed.
     [[nodiscard]] ReceiveStatus receive_frame(socket::Socket& socket, std::vector<std::uint8_t>& frame,
@@ -148,13 +172,38 @@ private:
 
 `InboundMessageReceiver` passes its `AllocatorPool` to `IncrementalReceiver` at construction. On the first byte of a new
 frame, `IncrementalReceiver` acquires one allocator for that message, retains it while input is incomplete, and uses it
-to allocate the inline buffers requested by the decoder. The allocator is an internal detail of the receiver and is
-not passed into `receive_inline_buffers()`. `ReceivedInlineBuffers` is an ordered, owning collection of those buffers.
+to allocate every inline buffer requested by the decoder through its `arrow::MemoryPool` interface. It stores each
+allocation as an `arrow::Buffer` in `ReceivedInlineBuffers`, in wire order. The collection keeps one optional
+`std::shared_ptr<MessageBufferReleaser>` for the per-message allocator; it does not retain the `AllocatorPool` or an
+`arrow::MemoryPool` handle. For a global-lifetime allocator, the owner is empty. Otherwise, the collection retains a
+shared pointer converted from the current `Allocator`, keeping the same object alive while its Arrow pool buffers
+still refer to it. This follows the [allocator-pool lifetime policy](allocator_pool_design.md#allocator-interfaces-and-buffer-release).
+
+When `receive_inline_buffers()` starts a plan, it creates the collection's lifetime owner once:
+
+```cpp
+std::shared_ptr<MessageBufferReleaser> allocator_lifetime;
+if (!pending_inline_buffers_) {
+    if (!plan.sizes.empty() && !allocator_pool_.allocators_have_global_lifetime()) {
+        allocator_lifetime = current_message_allocator_;
+    }
+    pending_inline_buffers_ =
+        std::make_unique<ReceivedInlineBuffers>(std::move(allocator_lifetime));
+}
+```
+
+The collection declares its allocator owner before its buffer vector, so C++ destroys the buffers first and releases
+the owner afterward. `ReceivedInlineBuffers` moves as a unit into the decoded message, keeping the allocator alive for
+every buffer that depends on it. `arrow::Buffer` remains an internal transport type and does not appear in the public
+Context or Call interfaces.
+
 `receive_inline_buffers()` must be called with the same plan until it completes. It appends partial reads to
 `pending_inline_buffers_` and retains them on `WouldBlock`, returning no buffer collection. On completion, it moves the
-pending collection and its buffer release ownership into `completed_buffers`, then releases its current allocator. On
-failure it discards partial buffers and releases the allocator. An empty plan completes with an empty buffer collection
-and still releases the allocator. A new frame may be read only after the current message's inline buffers are complete.
+pending collection into `completed_buffers` and then releases its current allocator reference. The completed
+collection retains the allocator when needed. On failure, it destroys partial Arrow buffers while the receiver still
+holds the current allocator, then releases that allocator reference. An empty plan completes with an empty collection
+and releases the allocator; no lifetime owner is needed because the collection has no buffers. A new frame may be read
+only after the current message's inline buffers are complete.
 
 `WireMessageDecoder` owns protocol interpretation but performs no socket I/O. It verifies the complete frame, derives
 the inline-buffer plan from its metadata, and constructs the typed message after the buffers arrive:
@@ -247,8 +296,8 @@ InboundReceiveResult InboundMessageReceiver::receive_pending_message(socket::Soc
 
 `decode_frame()` checks the FlatBuffer structure, supported buffer transport, buffer count and lengths, and total
 message-size constraints before the receiver allocates inline buffers. `make_message()` attaches those buffers to the
-call or control view so their ownership follows the published `InboundMessage`. A frame with no inline buffers can be
-turned into a message immediately.
+call or control view by moving the complete `ReceivedInlineBuffers` collection, so its allocator owner follows the
+published `InboundMessage`. A frame with no inline buffers can be turned into a message immediately.
 
 `InboundMessageReceiver` retains `pending_frame_plan_` across calls until the inline buffers are complete. It passes the
 same plan to `receive_inline_buffers()` on each retry, then clears the pending plan after constructing the message.

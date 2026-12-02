@@ -17,7 +17,8 @@ from the pool. `BackgroundThreadImpl` only owns and schedules the loop and does 
 
 When `IncrementalReceiver` begins receiving a message, it acquires one allocator for that message. It uses that
 allocator for every inline buffer belonging to the message, including messages with multiple buffers, and does not reuse
-it for another message. Once the message is complete, each buffer's release action transfers with the message.
+it for another message. Once the message is complete, the Arrow pool buffers and their collection-level allocator
+lifetime owner transfer with the message.
 
 The inbound `BlockingReaderWriterQueue` only stores and transfers completed message entries. It does not use the
 allocator pool or allocate message buffers.
@@ -30,16 +31,19 @@ An allocator implements two interfaces with separate roles:
 - Arrow's `arrow::MemoryPool` serves Arrow allocations. An Arrow `RecordBatch` may retain or use this interface when
   its ownership requires it.
 
-Non-RecordBatch buffer owners use only `MessageBufferReleaser`; they do not expose or retain the Arrow memory-pool
-interface. `MessageBufferReleaser::Free` has the same signature as `arrow::MemoryPool::Free`, so one `Allocator::Free`
-override satisfies both interfaces.
+Inbound inline data uses Arrow pool buffers allocated from that message's `Allocator`. Each pool buffer keeps a
+non-owning `arrow::MemoryPool*` for deallocation and calls `Free` with its address, allocated size, and alignment when
+destroyed. Its owning `ReceivedInlineBuffers` collection must keep the allocator object alive until all of its buffers
+have been destroyed. The collection does not retain a shared `arrow::MemoryPool` handle; for a non-global allocator,
+it retains one `std::shared_ptr<MessageBufferReleaser>` to keep the same `Allocator` object alive. The collection
+declares this owner before its vector of buffers so the buffers are destroyed first. `MessageBufferReleaser::Free` and
+`arrow::MemoryPool::Free` have the same signature, so `Allocator::Free` satisfies both interfaces.
 
-Every non-RecordBatch buffer release action calls `Free` with the buffer address, allocated size, and alignment. The
-pool reports whether its allocators have global lifetime:
+The pool reports whether its allocators have global lifetime:
 
-- For a global-lifetime allocator, the release action carries a non-owning `MessageBufferReleaser` reference. The
-  pool's lifetime guarantee keeps that reference valid, and the message does not own the allocator.
-- Otherwise, the release action retains a `std::shared_ptr<MessageBufferReleaser>` until after `Free` returns.
+- For a global-lifetime allocator, `ReceivedInlineBuffers` has no shared releaser owner; the pool's lifetime
+  guarantee keeps the buffer's non-owning pool pointer valid.
+- Otherwise, `ReceivedInlineBuffers` retains a shared releaser until after its last Arrow pool buffer is destroyed.
 
 The conceptual C++ contracts are:
 
@@ -67,5 +71,6 @@ public:
 ```
 
 Allocation and Arrow memory-pool operations remain available through `arrow::MemoryPool`. An Arrow `RecordBatch` may
-retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. Ordinary message-buffer
-owners carry no `arrow::MemoryPool` handle.
+retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. `ReceivedInlineBuffers` does
+not retain a shared memory-pool handle; it uses the `MessageBufferReleaser` owner only to keep a non-global allocator
+alive for its Arrow pool buffers.
