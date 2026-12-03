@@ -11,18 +11,10 @@ but that choice remains internal to the allocator.
 
 ## Pool and allocator use
 
-The pool belongs to one `Context` and is not shared between contexts. `EventLoop` passes the pool to
-`InboundMessageReceiver`; its factory acquires one allocator and reads the global-lifetime policy for each message,
-then injects both into that message's `IncrementalReceiver`. The receiver does not retain or call the pool.
-`BackgroundThreadImpl` only owns and schedules the loop and does not use the pool itself.
-
-The factory acquires one allocator for each new message reader. The reader uses that allocator for every inline buffer
-belonging to the message, including messages with multiple buffers, and does not reuse it for another message. Once the
-message is complete, the Arrow pool buffers and their collection-level allocator lifetime owner transfer with the
-message.
-
-The inbound `BlockingReaderWriterQueue` only stores and transfers completed message entries. It does not use the
-allocator pool or allocate message buffers.
+The pool belongs to one `Context` and is not shared between contexts. `EventLoop` acquires one allocator for each
+inbound message and uses that allocator for every inline buffer belonging to the message. It does not reuse an
+allocator for another message. After message reception completes, the EventLoop preserves the allocator's lifetime
+for any buffers that still depend on it.
 
 ## Allocator interfaces and buffer release
 
@@ -34,17 +26,17 @@ An allocator implements two interfaces with separate roles:
 
 Inbound inline data uses Arrow pool buffers allocated from that message's `Allocator`. Each pool buffer keeps a
 non-owning `arrow::MemoryPool*` for deallocation and calls `Free` with its address, allocated size, and alignment when
-destroyed. Its owning `ReceivedInlineBuffers` collection must keep the allocator object alive until all of its buffers
-have been destroyed. The collection does not retain a shared `arrow::MemoryPool` handle; for a non-global allocator,
-it retains one `std::shared_ptr<MessageBufferReleaser>` to keep the same `Allocator` object alive. The collection
-declares this owner before its vector of buffers so the buffers are destroyed first. `MessageBufferReleaser::Free` and
-`arrow::MemoryPool::Free` have the same signature, so `Allocator::Free` satisfies both interfaces.
+destroyed. The EventLoop keeps the allocator object alive until all buffers that depend on it have been destroyed.
+For a non-global allocator, it retains one `std::shared_ptr<MessageBufferReleaser>` to keep the same `Allocator`
+object alive. `MessageBufferReleaser::Free` and `arrow::MemoryPool::Free` have the same signature, so
+`Allocator::Free` satisfies both interfaces.
 
 The pool reports whether its allocators have global lifetime:
 
-- For a global-lifetime allocator, `ReceivedInlineBuffers` has no shared releaser owner; the pool's lifetime
-  guarantee keeps the buffer's non-owning pool pointer valid.
-- Otherwise, `ReceivedInlineBuffers` retains a shared releaser until after its last Arrow pool buffer is destroyed.
+- For a global-lifetime allocator, the EventLoop does not need to retain a shared releaser solely for Arrow pool
+  buffers; the pool's lifetime guarantee keeps their non-owning pool pointers valid.
+- Otherwise, the EventLoop retains a shared releaser until after the last Arrow pool buffer using that allocator is
+  destroyed.
 
 The conceptual C++ contracts are:
 
@@ -72,6 +64,5 @@ public:
 ```
 
 Allocation and Arrow memory-pool operations remain available through `arrow::MemoryPool`. An Arrow `RecordBatch` may
-retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. `ReceivedInlineBuffers` does
-not retain a shared memory-pool handle; it uses the `MessageBufferReleaser` owner only to keep a non-global allocator
-alive for its Arrow pool buffers.
+retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. The EventLoop's ownership of
+message buffers only needs to keep a non-global allocator alive until its Arrow pool buffers are destroyed.
