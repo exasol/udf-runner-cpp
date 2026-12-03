@@ -5,13 +5,16 @@ sequenceDiagram
     participant F as IncrementalReceiverFactory
     participant R as IncrementalReceiver
     participant D as WireMessageDecoder
+    participant P as AllocatorPool
     participant V as Inbound call validation
 
     loop readable dispatches until WouldBlock
         K-->>L: readable response bytes
         L->>M: receive_next(socket)
         opt no reader is active
-            M->>F: create reader for the next message
+            M->>F: create reader with pool and decoder
+            F->>P: acquire allocator and lifetime policy
+            P-->>F: message allocator lease
             F-->>M: per-message IncrementalReceiver
         end
         M->>R: receive_next(socket)

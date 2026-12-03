@@ -38,9 +38,9 @@ n/a
 ## Internal
 
 - #160: Specified v2 EventLoop transport components, split outbound enqueue and selection sequences, inbound
-  receive pipeline and call-state sequences, defined a factory-created `IncrementalReceiver` that reads and decodes
-  one complete message while retaining partial prefix, frame, and inline-buffer progress, and documented
-  `InboundMessageReceiver` as the per-message reader lifecycle owner,
+  receive pipeline and call-state sequences, defined a per-message `IncrementalReceiver` that reads and decodes one
+  complete message while retaining partial prefix, frame, and inline-buffer progress, moved allocator acquisition and
+  lifetime-policy lookup to its factory, and documented `InboundMessageReceiver` as the reader lifecycle owner,
   extracted inbound message handling, and split the EventLoop design into overview, write-path, and read-path
   documents with readiness pseudocode, a C++ pseudocode sketch for `CallOutboundState::admit()`, explicit first-error
   storage, queued `CloseConnection` shutdown, write-path sections ordered as dispatch, selector, then call state, and

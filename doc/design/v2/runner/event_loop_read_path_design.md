@@ -80,6 +80,7 @@ struct DecodedFramePlan {
     InlineBufferPlan inline_buffers;
 };
 
+class Allocator;
 class MessageBufferReleaser;
 namespace arrow {
 class Buffer;
@@ -130,6 +131,11 @@ public:
         std::shared_ptr<const protocol::DecodedFrame> frame, ReceivedInlineBuffers buffers) const;
 };
 
+struct MessageAllocatorLease {
+    std::shared_ptr<Allocator> allocator;
+    bool allocator_has_global_lifetime;
+};
+
 class IncrementalReceiverInterface {
 public:
     virtual ~IncrementalReceiverInterface() = default;
@@ -152,10 +158,22 @@ private:
 };
 ```
 
-The factory creates one `IncrementalReceiver` at the start of each message, before any bytes are consumed. A test can
-inject a mock `IncrementalReceiverInterface`. A `WouldBlock` result retains the same reader and its partial input; a
-completed message or terminal result drops it. The next call creates a fresh reader. Member declaration order keeps
-the decoder alive until after the active reader is destroyed.
+The factory creates one `IncrementalReceiver` at the start of each message, before any bytes are consumed. The
+production factory acquires one allocator and reads the pool's global-lifetime policy, then injects both as a
+`MessageAllocatorLease`. A test can inject a mock `IncrementalReceiverInterface` without constructing the concrete
+reader. A `WouldBlock` result retains the same reader and its partial input; a completed message or terminal result
+drops it. The next call creates a fresh reader. Member declaration order keeps the decoder alive until after the
+active reader is destroyed.
+
+The factory's production construction is:
+
+```cpp
+std::unique_ptr<IncrementalReceiverInterface> make_incremental_receiver(
+    AllocatorPool& pool, WireMessageDecoder& decoder) {
+    MessageAllocatorLease allocator{pool.acquire(), pool.allocators_have_global_lifetime()};
+    return std::make_unique<IncrementalReceiver>(std::move(allocator), decoder);
+}
+```
 
 `InboundMessageReceiver::receive_next()` contains no socket reads. It only creates, invokes, and retires the per-message
 reader:
@@ -181,14 +199,13 @@ inline buffer, then asks the decoder to construct the typed `InboundMessage`:
 ```cpp
 class IncrementalReceiver final : public IncrementalReceiverInterface {
 public:
-    IncrementalReceiver(AllocatorPool& allocator_pool, WireMessageDecoder& decoder);
+    IncrementalReceiver(MessageAllocatorLease allocator, WireMessageDecoder& decoder);
     [[nodiscard]] InboundReceiveResult receive_next(socket::Socket& socket) override;
 
 private:
     enum class Stage { LengthPrefix, Frame, InlineBuffers };
-    AllocatorPool& allocator_pool_; // Borrowed; Context outlives EventLoop.
+    MessageAllocatorLease allocator_; // One allocator acquired by the factory for this message.
     WireMessageDecoder& decoder_;   // Borrowed; InboundMessageReceiver outlives this reader.
-    std::shared_ptr<Allocator> current_message_allocator_;
     Stage stage_{Stage::LengthPrefix};
     std::array<std::uint8_t, 4> length_prefix_;
     std::size_t prefix_bytes_read_{};
@@ -202,17 +219,17 @@ private:
 };
 ```
 
-The constructor acquires one allocator for the new message. `initialize_inline_buffers()` creates the collection once;
-the collection retains the allocator only when it has buffers and the allocator does not have global lifetime:
+`initialize_inline_buffers()` creates the collection once; the collection retains the allocator only when it has
+buffers and the allocator does not have global lifetime:
 
 ```cpp
-IncrementalReceiver::IncrementalReceiver(AllocatorPool& pool, WireMessageDecoder& decoder)
-    : allocator_pool_(pool), decoder_(decoder), current_message_allocator_(pool.acquire()) {}
+IncrementalReceiver::IncrementalReceiver(MessageAllocatorLease allocator, WireMessageDecoder& decoder)
+    : allocator_(std::move(allocator)), decoder_(decoder) {}
 
 void IncrementalReceiver::initialize_inline_buffers() {
     std::shared_ptr<MessageBufferReleaser> allocator_lifetime;
-    if (!inline_buffer_plan_.sizes.empty() && !allocator_pool_.allocators_have_global_lifetime()) {
-        allocator_lifetime = current_message_allocator_;
+    if (!inline_buffer_plan_.sizes.empty() && !allocator_.allocator_has_global_lifetime) {
+        allocator_lifetime = allocator_.allocator;
     }
     pending_inline_buffers_ =
         std::make_unique<ReceivedInlineBuffers>(std::move(allocator_lifetime));
@@ -253,8 +270,8 @@ message boundary. `decode_frame()` validates the FlatBuffer structure, supported
 lengths, and total message size before any inline allocation. An empty plan makes `read_inline_buffers()` complete
 immediately, then proceeds to message construction.
 
-Each concrete reader acquires one allocator for its message. It uses that allocator through its `arrow::MemoryPool`
-interface for all inline buffers and stores the resulting `arrow::Buffer` objects in wire order in
+Each concrete reader receives one allocator lease from the factory. It uses that allocator through its
+`arrow::MemoryPool` interface for all inline buffers and stores the resulting `arrow::Buffer` objects in wire order in
 `ReceivedInlineBuffers`. The collection keeps one optional `std::shared_ptr<MessageBufferReleaser>` for a non-global
 allocator; its owner member is declared before the buffer vector so the buffers are destroyed first. On completion,
 the collection moves into the typed inbound message and the reader releases its allocator reference. On failure, the

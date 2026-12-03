@@ -12,13 +12,14 @@ but that choice remains internal to the allocator.
 ## Pool and allocator use
 
 The pool belongs to one `Context` and is not shared between contexts. `EventLoop` passes the pool to
-`InboundMessageReceiver`; its factory passes the pool to each per-message `IncrementalReceiver`, which directly
-acquires its allocator. `BackgroundThreadImpl` only owns and schedules the loop and does not use the pool itself.
+`InboundMessageReceiver`; its factory acquires one allocator and reads the global-lifetime policy for each message,
+then injects both into that message's `IncrementalReceiver`. The receiver does not retain or call the pool.
+`BackgroundThreadImpl` only owns and schedules the loop and does not use the pool itself.
 
-When `IncrementalReceiver` begins receiving a message, it acquires one allocator for that message. It uses that
-allocator for every inline buffer belonging to the message, including messages with multiple buffers, and does not reuse
-it for another message. Once the message is complete, the Arrow pool buffers and their collection-level allocator
-lifetime owner transfer with the message.
+The factory acquires one allocator for each new message reader. The reader uses that allocator for every inline buffer
+belonging to the message, including messages with multiple buffers, and does not reuse it for another message. Once the
+message is complete, the Arrow pool buffers and their collection-level allocator lifetime owner transfer with the
+message.
 
 The inbound `BlockingReaderWriterQueue` only stores and transfers completed message entries. It does not use the
 allocator pool or allocate message buffers.
