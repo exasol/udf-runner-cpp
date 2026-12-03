@@ -12,8 +12,8 @@ but that choice remains internal to the allocator.
 ## Pool and allocator use
 
 The pool belongs to one `Context` and is not shared between contexts. `EventLoop` passes the pool to
-`InboundMessageReceiver`, which gives it to `IncrementalReceiver`; `IncrementalReceiver` directly acquires allocators
-from the pool. `BackgroundThreadImpl` only owns and schedules the loop and does not use the pool itself.
+`InboundMessageReceiver`; its factory passes the pool to each per-message `IncrementalReceiver`, which directly
+acquires its allocator. `BackgroundThreadImpl` only owns and schedules the loop and does not use the pool itself.
 
 When `IncrementalReceiver` begins receiving a message, it acquires one allocator for that message. It uses that
 allocator for every inline buffer belonging to the message, including messages with multiple buffers, and does not reuse

@@ -64,15 +64,15 @@ void EventLoop::process_inbound_message(InboundMessage message) {
 
 [Mermaid source](event_loop_receiving_components.mmd)
 
-### `InboundMessageReceiver`
+### Component responsibilities and interfaces
 
-`InboundMessageReceiver` owns frame reception, `WireMessageDecoder`, and the active `IncrementalReceiver`. The socket
-remains owned by `EventLoop` and is passed by reference. `receive_next()` returns at most one wire-decoded message,
-or reports that the socket would block, has closed, or failed:
+`InboundMessageReceiver` owns the factory and at most one active per-message reader. The socket remains owned by
+`EventLoop` and is passed by reference. `InboundMessageReceiver` does not read frame or inline-buffer bytes; it creates
+the reader on demand, forwards `receive_next()`, and drops the reader after a complete message or a terminal result:
 
 ```cpp
 struct InlineBufferPlan {
-    std::vector<std::size_t> sizes; // In wire order; derived from verified frame metadata.
+    std::vector<std::size_t> sizes; // Wire order; derived from verified frame metadata.
 };
 
 struct DecodedFramePlan {
@@ -103,7 +103,7 @@ public:
 private:
     // Declared first so buffers are destroyed before their allocator lifetime owner.
     std::shared_ptr<MessageBufferReleaser> allocator_lifetime_;
-    std::vector<std::unique_ptr<arrow::Buffer>> buffers_; // Wire order; allocated from one message allocator.
+    std::vector<std::unique_ptr<arrow::Buffer>> buffers_; // Wire order; one message allocator.
 };
 
 struct InboundReceiveResult {
@@ -114,12 +114,12 @@ struct InboundReceiveResult {
 };
 
 struct FrameDecodeResult {
-    std::optional<DecodedFramePlan> plan; // Empty if verification or metadata validation failed.
+    std::optional<DecodedFramePlan> plan; // Empty if frame verification or metadata validation failed.
     std::optional<ErrorInfo> error;
 };
 
 struct MessageDecodeResult {
-    std::optional<InboundMessage> message; // Empty if message construction failed.
+    std::optional<InboundMessage> message; // Empty if typed message construction failed.
     std::optional<ErrorInfo> error;
 };
 
@@ -130,93 +130,88 @@ public:
         std::shared_ptr<const protocol::DecodedFrame> frame, ReceivedInlineBuffers buffers) const;
 };
 
-struct InlineBufferReceiveResult {
-    enum class Status { Complete, WouldBlock, Failed };
-    Status status;
-    std::unique_ptr<ReceivedInlineBuffers> completed_buffers; // Set only for Complete.
-    std::optional<ErrorInfo> error; // Set only for Failed.
-
-    ~InlineBufferReceiveResult() = default;
-    InlineBufferReceiveResult(InlineBufferReceiveResult&&) = default;
-};
-
 class IncrementalReceiverInterface {
 public:
     virtual ~IncrementalReceiverInterface() = default;
-    [[nodiscard]] virtual InlineBufferReceiveResult receive_next(socket::Socket& socket) = 0;
+    [[nodiscard]] virtual InboundReceiveResult receive_next(socket::Socket& socket) = 0;
 };
 
 class InboundMessageReceiver final {
 public:
-    using IncrementalReceiverFactory =
-        std::function<std::unique_ptr<IncrementalReceiverInterface>(AllocatorPool&, InlineBufferPlan)>;
+    using IncrementalReceiverFactory = std::function<std::unique_ptr<IncrementalReceiverInterface>(
+        AllocatorPool&, WireMessageDecoder&)>;
 
     InboundMessageReceiver(AllocatorPool& allocator_pool, IncrementalReceiverFactory receiver_factory);
-
-    InboundMessageReceiver(const InboundMessageReceiver&) = delete;
-    InboundMessageReceiver& operator=(const InboundMessageReceiver&) = delete;
-    InboundMessageReceiver(InboundMessageReceiver&&) = delete;
-    InboundMessageReceiver& operator=(InboundMessageReceiver&&) = delete;
-
     [[nodiscard]] InboundReceiveResult receive_next(socket::Socket& socket);
 
 private:
-    [[nodiscard]] std::optional<InboundReceiveResult> receive_frame(socket::Socket& socket);
-    [[nodiscard]] InboundReceiveResult receive_pending_message(socket::Socket& socket);
-
     AllocatorPool& allocator_pool_;
     WireMessageDecoder decoder_;
     IncrementalReceiverFactory receiver_factory_;
-    std::shared_ptr<const protocol::DecodedFrame> pending_frame_;
-    std::unique_ptr<IncrementalReceiverInterface> inline_receiver_;
-    std::array<std::uint8_t, 4> frame_length_prefix_;
-    std::vector<std::uint8_t> frame_;
-    // Retains length-prefix/frame offsets across WouldBlock.
+    std::unique_ptr<IncrementalReceiverInterface> current_message_receiver_;
 };
 ```
 
-`IncrementalReceiver` is created for one decoded message. Its constructor takes ownership of that message's inline-buffer
-plan, so callers do not pass the plan again on retries or inspect it. It reads only the planned inline buffers and
-preserves partial progress when it returns `WouldBlock`:
+The factory creates one `IncrementalReceiver` at the start of each message, before any bytes are consumed. A test can
+inject a mock `IncrementalReceiverInterface`. A `WouldBlock` result retains the same reader and its partial input; a
+completed message or terminal result drops it. The next call creates a fresh reader. Member declaration order keeps
+the decoder alive until after the active reader is destroyed.
+
+`InboundMessageReceiver::receive_next()` contains no socket reads. It only creates, invokes, and retires the per-message
+reader:
+
+```cpp
+InboundReceiveResult InboundMessageReceiver::receive_next(socket::Socket& socket) {
+    if (!current_message_receiver_) {
+        current_message_receiver_ = receiver_factory_(allocator_pool_, decoder_);
+    }
+
+    auto result = current_message_receiver_->receive_next(socket);
+    if (result.status != InboundReceiveResult::Status::WouldBlock) {
+        current_message_receiver_.reset();
+    }
+    return result;
+}
+```
+
+The concrete `IncrementalReceiver` owns the complete socket-read state for one message. It reads the 4-byte length
+prefix and frame, asks `WireMessageDecoder` to verify the frame and derive the inline-buffer plan, reads every planned
+inline buffer, then asks the decoder to construct the typed `InboundMessage`:
 
 ```cpp
 class IncrementalReceiver final : public IncrementalReceiverInterface {
 public:
-    IncrementalReceiver(AllocatorPool& allocator_pool, InlineBufferPlan plan);
-    ~IncrementalReceiver() override = default;
-
-    // Empty plans complete immediately. EOF before all planned buffers arrive is Failed.
-    [[nodiscard]] InlineBufferReceiveResult receive_next(socket::Socket& socket) override;
+    IncrementalReceiver(AllocatorPool& allocator_pool, WireMessageDecoder& decoder);
+    [[nodiscard]] InboundReceiveResult receive_next(socket::Socket& socket) override;
 
 private:
+    enum class Stage { LengthPrefix, Frame, InlineBuffers };
     AllocatorPool& allocator_pool_; // Borrowed; Context outlives EventLoop.
-    InlineBufferPlan plan_;
+    WireMessageDecoder& decoder_;   // Borrowed; InboundMessageReceiver outlives this reader.
     std::shared_ptr<Allocator> current_message_allocator_;
+    Stage stage_{Stage::LengthPrefix};
+    std::array<std::uint8_t, 4> length_prefix_;
+    std::size_t prefix_bytes_read_{};
+    std::vector<std::uint8_t> frame_;
+    std::size_t frame_bytes_read_{};
+    std::shared_ptr<const protocol::DecodedFrame> decoded_frame_;
+    InlineBufferPlan inline_buffer_plan_; // Private; never passed back to InboundMessageReceiver.
+    std::size_t inline_buffer_index_{};
+    std::size_t inline_buffer_bytes_read_{};
     std::unique_ptr<ReceivedInlineBuffers> pending_inline_buffers_;
-    // Retains inline-buffer index and byte offset.
 };
 ```
 
-`InboundMessageReceiver` receives a complete frame and asks the decoder to validate it and create an
-`InlineBufferPlan`. It then invokes `receiver_factory_` with the allocator pool and the moved plan. The default factory
-creates one `IncrementalReceiver` for that message; tests can inject a factory that returns a mock implementation of
-`IncrementalReceiverInterface`. Its constructor acquires one allocator for the message, retains it while input is
-incomplete, and uses it to allocate every inline buffer through its `arrow::MemoryPool` interface. It stores each
-allocation as an `arrow::Buffer` in `ReceivedInlineBuffers`, in wire order. The collection keeps one optional
-`std::shared_ptr<MessageBufferReleaser>` for the per-message allocator; it does not retain the `AllocatorPool` or an
-`arrow::MemoryPool` handle. For a global-lifetime allocator, the owner is empty. Otherwise, the collection retains a
-shared pointer converted from the current `Allocator`, keeping the same object alive while its Arrow pool buffers
-still refer to it. This follows the [allocator-pool lifetime policy](allocator_pool_design.md#allocator-interfaces-and-buffer-release).
-
-When `IncrementalReceiver::receive_next()` starts a non-empty plan, it creates the collection's lifetime owner once:
+The constructor acquires one allocator for the new message. `initialize_inline_buffers()` creates the collection once;
+the collection retains the allocator only when it has buffers and the allocator does not have global lifetime:
 
 ```cpp
-IncrementalReceiver::IncrementalReceiver(AllocatorPool& pool, InlineBufferPlan plan)
-    : allocator_pool_(pool), plan_(std::move(plan)), current_message_allocator_(pool.acquire()) {}
+IncrementalReceiver::IncrementalReceiver(AllocatorPool& pool, WireMessageDecoder& decoder)
+    : allocator_pool_(pool), decoder_(decoder), current_message_allocator_(pool.acquire()) {}
 
-std::shared_ptr<MessageBufferReleaser> allocator_lifetime;
-if (!pending_inline_buffers_) {
-    if (!plan_.sizes.empty() && !allocator_pool_.allocators_have_global_lifetime()) {
+void IncrementalReceiver::initialize_inline_buffers() {
+    std::shared_ptr<MessageBufferReleaser> allocator_lifetime;
+    if (!inline_buffer_plan_.sizes.empty() && !allocator_pool_.allocators_have_global_lifetime()) {
         allocator_lifetime = current_message_allocator_;
     }
     pending_inline_buffers_ =
@@ -224,95 +219,54 @@ if (!pending_inline_buffers_) {
 }
 ```
 
-The collection declares its allocator owner before its buffer vector, so C++ destroys the buffers first and releases
-the owner afterward. `ReceivedInlineBuffers` moves as a unit into the decoded message, keeping the allocator alive for
-every buffer that depends on it. `arrow::Buffer` remains an internal transport type and does not appear in the public
-Context or Call interfaces.
-
-`receive_next()` uses the plan held by the reader, appends partial reads to `pending_inline_buffers_`, and retains them
-on `WouldBlock`, returning no buffer collection. On completion, it moves the pending collection into
-`completed_buffers` and then releases its current allocator reference. The completed collection retains the allocator
-when needed. On failure, it destroys partial Arrow buffers while the reader still holds the current allocator, then
-releases that allocator reference. An empty plan completes with an empty collection and no lifetime owner because it
-has no buffers. `InboundMessageReceiver` creates the next reader only after the current message completes.
-
-`WireMessageDecoder` owns protocol interpretation but performs no socket I/O. It verifies the complete frame, derives
-the inline-buffer plan from its metadata, and constructs the typed message after the buffers arrive.
-
-`receive_next()` is the orchestrator. It assembles a frame, decodes it, then creates the per-message reader from the
-new plan. The frame and reader remain pending across calls until the inline buffers complete:
+`IncrementalReceiver::receive_next()` advances through the full message and keeps all state inside the reader. Its
+frame-complete transition stores the decoder's frame and plan privately; its final transition constructs the typed
+message:
 
 ```cpp
-InboundReceiveResult InboundMessageReceiver::receive_next(socket::Socket& socket) {
-    if (!inline_receiver_) {
-        if (auto result = receive_frame(socket)) return std::move(*result);
+InboundReceiveResult IncrementalReceiver::receive_next(socket::Socket& socket) {
+    while (true) {
+        if (stage_ == Stage::LengthPrefix) {
+            if (auto result = read_length_prefix(socket)) return *result;
+            stage_ = Stage::Frame;
+        } else if (stage_ == Stage::Frame) {
+            if (auto result = read_frame(socket)) return *result;
+            auto decoded = decoder_.decode_frame(frame_);
+            if (!decoded.plan) return failed(std::move(decoded.error));
+            decoded_frame_ = std::move(decoded.plan->frame);
+            inline_buffer_plan_ = std::move(decoded.plan->inline_buffers);
+            initialize_inline_buffers();
+            stage_ = Stage::InlineBuffers;
+        } else {
+            if (auto result = read_inline_buffers(socket)) return *result;
+            auto decoded = decoder_.make_message(std::move(decoded_frame_),
+                                                 std::move(*pending_inline_buffers_));
+            if (!decoded.message) return failed(std::move(decoded.error));
+            return message_ready(std::move(*decoded.message));
+        }
     }
-    return receive_pending_message(socket);
 }
 ```
 
-`receive_frame()` retains prefix/frame progress if the socket would block. Once the frame is complete, it decodes the
-frame and creates a reader that owns the returned plan. An empty optional means a valid frame and reader are ready:
+The read helpers return `WouldBlock` while retaining progress and return `PeerClosed` or `Failed` according to the
+message boundary. `decode_frame()` validates the FlatBuffer structure, supported buffer transport, buffer count and
+lengths, and total message size before any inline allocation. An empty plan makes `read_inline_buffers()` complete
+immediately, then proceeds to message construction.
 
-```cpp
-std::optional<InboundReceiveResult> InboundMessageReceiver::receive_frame(socket::Socket& socket) {
-    if (auto result = read_frame_into_retained_storage(socket)) return result;
+Each concrete reader acquires one allocator for its message. It uses that allocator through its `arrow::MemoryPool`
+interface for all inline buffers and stores the resulting `arrow::Buffer` objects in wire order in
+`ReceivedInlineBuffers`. The collection keeps one optional `std::shared_ptr<MessageBufferReleaser>` for a non-global
+allocator; its owner member is declared before the buffer vector so the buffers are destroyed first. On completion,
+the collection moves into the typed inbound message and the reader releases its allocator reference. On failure, the
+reader destroys partial buffers while it still owns the allocator. Empty-buffer messages need no collection-level
+owner. `arrow::Buffer` remains internal and does not appear in public Context or Call interfaces; see the
+[allocator-pool lifetime policy](allocator_pool_design.md#allocator-interfaces-and-buffer-release).
 
-    auto decoded = decoder_.decode_frame(frame_);
-    if (!decoded.plan) return failed(std::move(decoded.error));
-    pending_frame_ = std::move(decoded.plan->frame);
-    inline_receiver_ = receiver_factory_(allocator_pool_, std::move(decoded.plan->inline_buffers));
-    reset_frame_read_state();
-    return std::nullopt;
-}
-```
-
-`read_frame_into_retained_storage()` returns an inbound result for `WouldBlock`, `PeerClosed`, or `Failed`; it returns no
-result once it has a complete frame. `receive_pending_message()` retains the reader and decoded frame if inline buffer
-reception would block. EOF during this phase is `Failed`, not `PeerClosed`:
-
-```cpp
-InboundReceiveResult InboundMessageReceiver::receive_pending_message(socket::Socket& socket) {
-    auto result = inline_receiver_->receive_next(socket);
-    if (result.status == InlineBufferReceiveResult::Status::WouldBlock) {
-        return {InboundReceiveResult::Status::WouldBlock, std::nullopt, std::nullopt};
-    }
-    if (result.status == InlineBufferReceiveResult::Status::Failed) {
-        inline_receiver_.reset();
-        pending_frame_.reset();
-        return {InboundReceiveResult::Status::Failed, std::nullopt, std::move(result.error)};
-    }
-    assert(result.status == InlineBufferReceiveResult::Status::Complete);
-    assert(result.completed_buffers);
-
-    auto decoded_message = decoder_.make_message(std::move(pending_frame_),
-                                                std::move(*result.completed_buffers));
-    inline_receiver_.reset();
-    pending_frame_.reset();
-    if (!decoded_message.message) {
-        return {InboundReceiveResult::Status::Failed, std::nullopt, std::move(decoded_message.error)};
-    }
-    return {InboundReceiveResult::Status::MessageReady, std::move(decoded_message.message), std::nullopt};
-}
-```
-
-`decode_frame()` checks the FlatBuffer structure, supported buffer transport, buffer count and lengths, and total
-message-size constraints before the receiver allocates inline buffers. `make_message()` attaches those buffers to the
-call or control view by moving the complete `ReceivedInlineBuffers` collection, so its allocator owner follows the
-published `InboundMessage`. A frame with no inline buffers can be turned into a message immediately.
-
-Frame EOF is `PeerClosed` only at a message boundary; EOF after any prefix or frame byte is `Failed`. The
-`IncrementalReceiver` reports EOF before all planned inline buffers arrive as `Failed` as well. Each concrete reader
-acquires one allocator at construction, including for an empty plan; it releases that allocator when the message
-completes, while a non-global allocator remains alive through the buffer collection when the message has buffers.
-
-`InboundMessageReceiver` retains frame read progress, the decoded frame, and the active per-message reader across calls.
-`IncrementalReceiver` retries `EINTR`, returns `WouldBlock` for `EAGAIN` or `EWOULDBLOCK`, retains its private plan and
-partial inline-buffer progress and storage between calls, and transfers completed buffers' release ownership with the
-message. It does not expose the plan, read frame bytes, validate call ordering, or change call state.
-
-`WireMessageDecoder` does not access the socket, and `InboundMessageReceiver` does not perform call scheduling. This
-keeps protocol decoding separate from socket reads and call handling.
+The per-message reader reports `PeerClosed` only when EOF occurs before any prefix byte. EOF mid-prefix, mid-frame, or
+before all planned inline buffers arrive is `Failed`. It retries `EINTR`, returns `WouldBlock` for `EAGAIN` or
+`EWOULDBLOCK`, and returns `MessageReady` only after `make_message()` succeeds. It does not validate call ordering or
+change call state. `InboundMessageReceiver` performs no socket I/O; `WireMessageDecoder` performs no socket I/O; the
+reader coordinates both operations for exactly one message.
 
 ## Inbound call sequences
 

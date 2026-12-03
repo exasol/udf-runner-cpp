@@ -1,16 +1,15 @@
 flowchart LR
-    X[Socket] -->|frame bytes| FR
-    subgraph R[InboundMessageReceiver]
-        FR[Retained frame read state] -->|complete frame| D[WireMessageDecoder]
-        D -->|verified frame and new inline buffer plan| F[IncrementalReceiverFactory]
-        F -->|create one reader; move plan into it| IR[IncrementalReceiver]
-        IR -->|complete inline buffers| D
-        D -->|decoded message| OUT[InboundReceiveResult]
-        IR -->|WouldBlock or Failed| OUT
-        FR -->|WouldBlock, PeerClosed, or Failed| OUT
+    X[Socket] -->|prefix, frame, inline buffers| IR
+    L[EventLoop] -->|receive_next| M
+    subgraph IN[InboundMessageReceiver]
+        M[Reader lifecycle] -->|no active reader| F[IncrementalReceiverFactory]
+        F -->|create one reader per message| IR[IncrementalReceiver]
+        IR -->|InboundReceiveResult| M
     end
-    X -->|planned inline bytes| IR
-    OUT -->|one result| L[EventLoop]
+    IR -->|decode frame and construct message| D[WireMessageDecoder]
+    D -->|verified frame and private buffer plan| IR
+    D -->|InboundMessage| IR
+    M -->|one result| L
     L -->|publish after call-state handling| I[Inbound SPSC queue]
     I --> C[Context]
     L -->|verified peer credit| S[OutboundMessageSelector]

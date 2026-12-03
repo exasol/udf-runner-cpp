@@ -39,9 +39,9 @@ and decoding; the outbound encoder converts selected messages without doing sock
 | `CallOutboundState` | Chooses the next control message or batch slice for one call | Outbound schema, pending controls, and one `RecordBatchSendQueueInterface` |
 | `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
-| `InboundMessageReceiver` | Reads frames, coordinates wire verification and message construction, and creates a per-message inline reader | Frame read progress, decoded frame, `WireMessageDecoder`, factory, and active `IncrementalReceiver` |
-| `IncrementalReceiver` | Reads one message's planned inline buffers from the socket | Pool reference, private inline-buffer plan, partial buffer progress, current message allocator, and incomplete Arrow pool buffers |
-| `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and creates typed inbound messages | No socket state; owns only temporary protocol-decoding state |
+| `InboundMessageReceiver` | Creates and retires one reader per message, preserving it while the socket would block | Allocator pool reference, `WireMessageDecoder`, factory, and active reader |
+| `IncrementalReceiver` | Reads and decodes one complete wire message | Pool and decoder references, prefix/frame/buffer progress, private inline-buffer plan, message allocator, and incomplete Arrow buffers |
+| `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and creates typed inbound messages | No socket state; called by the active `IncrementalReceiver` |
 
 See the [write path design](event_loop_write_path_design.md) and
 [read path design](event_loop_read_path_design.md) for path-specific component behavior and pseudocode. The matching
