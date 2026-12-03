@@ -50,6 +50,7 @@ public:
     /// credit.
     [[nodiscard]] virtual std::optional<RecordBatchSlice> dequeue_slice() = 0;
 
+    /// Returns whether the queue contains no pending record batches.
     [[nodiscard]] virtual bool empty() const noexcept = 0;
     /// Returns the context admission budget not yet charged to an enqueued batch.
     [[nodiscard]] virtual std::uint64_t available_budget() const noexcept = 0;
