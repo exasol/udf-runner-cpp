@@ -7,6 +7,7 @@ n/a
 
 ## Features / Enhancements
 
+ - #163: Implemented the inbound background-message queue with wait staging and terminal-result latching
  - #148: Specified the background-thread event loop and scheduler-facing C++ interfaces, per-Context allocator pools,
    message-buffer release ownership, waitable-queue notification, and dedicated-thread ownership
  - #132: Implemented v2 stream registry, context dispatch, and call/control stream state
