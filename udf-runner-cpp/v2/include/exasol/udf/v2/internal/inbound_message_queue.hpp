@@ -42,6 +42,7 @@ private:
     using QueueEntry = std::shared_ptr<EntryValue>;
     using Clock      = std::chrono::steady_clock;
 
+    [[nodiscard]] bool dequeue_until(std::optional<Clock::time_point> deadline, QueueEntry& entry);
     void observe(EntryValue&& entry);
     void collect_available();
     [[nodiscard]] BackgroundThreadResult current_result() const;

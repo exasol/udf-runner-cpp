@@ -35,55 +35,21 @@ BackgroundThreadResult InboundMessageQueue::wait_until(
         return current_result();
     }
 
-    collect_available();
-    if (terminal_result_.has_value() || !staged_messages_.empty())
+    if (!staged_messages_.empty())
     {
+        collect_available();
         return current_result();
     }
 
     QueueEntry entry;
-    for (;;)
+    if (!dequeue_until(deadline, entry))
     {
-        bool dequeued = false;
-        if (!deadline.has_value())
-        {
-            queue_.wait_dequeue(entry);
-            dequeued = true;
-        }
-        else
-        {
-            const auto now = Clock::now();
-            if (now >= deadline.value())
-            {
-                dequeued = queue_.try_dequeue(entry);
-                if (!dequeued)
-                {
-                    return BackgroundThreadResult{.event = Event::DeadlineExpired};
-                }
-            }
-            else
-            {
-                auto remaining =
-                    std::chrono::duration_cast<std::chrono::microseconds>(deadline.value() - now);
-                if (remaining.count() == 0)
-                {
-                    remaining = std::chrono::microseconds{1};
-                }
-                dequeued = queue_.wait_dequeue_timed(entry, remaining);
-                if (!dequeued)
-                {
-                    continue;
-                }
-            }
-        }
-
-        if (dequeued)
-        {
-            observe(std::move(*entry));
-            collect_available();
-            return current_result();
-        }
+        return BackgroundThreadResult{.event = Event::DeadlineExpired};
     }
+
+    observe(std::move(*entry));
+    collect_available();
+    return current_result();
 }
 
 InboundBatch InboundMessageQueue::dequeue_available()
@@ -102,10 +68,40 @@ void InboundMessageQueue::observe(EntryValue&& entry)
         return;
     }
 
-    auto& result = std::get<std::unique_ptr<BackgroundThreadResult>>(entry);
-    if (result != nullptr && !terminal_result_.has_value())
+    const auto& result = std::get<std::unique_ptr<BackgroundThreadResult>>(entry);
+    if (!terminal_result_.has_value())
     {
-        terminal_result_.emplace(std::move(*result));
+        terminal_result_.emplace(*result);
+    }
+}
+
+bool InboundMessageQueue::dequeue_until(const std::optional<Clock::time_point> deadline,
+                                        QueueEntry& entry)
+{
+    if (!deadline.has_value())
+    {
+        queue_.wait_dequeue(entry);
+        return true;
+    }
+
+    for (;;)
+    {
+        const auto now = Clock::now();
+        if (now >= deadline.value())
+        {
+            return queue_.try_dequeue(entry);
+        }
+
+        auto remaining =
+            std::chrono::duration_cast<std::chrono::microseconds>(deadline.value() - now);
+        if (remaining.count() == 0)
+        {
+            remaining = std::chrono::microseconds{1};
+        }
+        if (queue_.wait_dequeue_timed(entry, remaining))
+        {
+            return true;
+        }
     }
 }
 
