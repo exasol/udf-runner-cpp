@@ -2,31 +2,39 @@ sequenceDiagram
     participant K as Socket
     participant L as EventLoop
     participant M as InboundMessageReceiver
+    participant F as IncrementalReceiverFactory
     participant R as IncrementalReceiver
     participant D as WireMessageDecoder
     participant V as Inbound call validation
 
     K-->>L: readable response bytes
-    loop receive one result at a time until WouldBlock
-        L->>M: receive_next(socket)
-        alt one decoded message is ready
-            M->>R: read and retain frame progress
-            R->>K: nonblocking read as needed
-            K-->>R: available bytes
-            R-->>M: complete frame
-            M->>D: verify frame and plan inline buffers
-            D-->>M: inline buffer plan
-            M->>R: receive planned inline buffers
-            R-->>M: complete message buffers
-            M->>D: construct inbound message
-            D-->>M: decoded InboundMessage
-            M-->>L: MessageReady(InboundMessage)
-            L->>V: validate stream ID and call ordering
-            V-->>L: validated OpenCall, active-call message, or CloseCall
-            Note over L,M: EventLoop processes this message before the next receive call
-        else socket would block before another message is ready
-            M->>R: continue from retained input
-            R-->>M: EAGAIN or EWOULDBLOCK
-            M-->>L: WouldBlock and retain partial state
+    L->>M: receive_next(socket)
+    M->>K: read frame and retain partial progress
+    alt frame read would block
+        K-->>M: EAGAIN or EWOULDBLOCK
+        M-->>L: WouldBlock and retain frame progress
+    else complete frame
+        K-->>M: complete frame
+        M->>D: verify frame and plan inline buffers
+        D-->>M: verified frame and inline buffer plan
+        M->>F: create reader and move plan
+        F-->>M: per-message IncrementalReceiver
+        loop continue when socket is readable
+            M->>R: receive_next(socket)
+            R->>K: nonblocking read planned inline buffers
+            alt inline-buffer read would block
+                K-->>R: EAGAIN or EWOULDBLOCK
+                R-->>M: WouldBlock and retain reader state
+                M-->>L: WouldBlock
+            else inline buffers complete
+                K-->>R: available bytes
+                R-->>M: complete message buffers
+            end
         end
+        M->>D: construct inbound message
+        D-->>M: decoded InboundMessage
+        M-->>L: MessageReady(InboundMessage)
+        L->>V: validate stream ID and call ordering
+        V-->>L: validated OpenCall, active-call message, or CloseCall
+        Note over L,M: EventLoop processes this message before the next receive call
     end

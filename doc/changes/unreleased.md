@@ -38,9 +38,10 @@ n/a
 ## Internal
 
 - #160: Specified v2 EventLoop transport components, split outbound enqueue and selection sequences, inbound
-  receive pipeline and call-state sequences, defined the inbound receive component interfaces with per-message
-  allocator acquisition and partial inline-buffer retention in `IncrementalReceiver`, including completed-buffer
-  result transfer, documented `InboundMessageReceiver::receive_next()` with frame-plan and pending-message helpers,
+  receive pipeline and call-state sequences, defined the inbound receive component interfaces with a factory-created
+  per-message `IncrementalReceiver` that owns its inline-buffer plan and retains partial reads, including
+  completed-buffer result transfer, documented `InboundMessageReceiver::receive_next()` with frame reception and
+  pending-message helpers,
   extracted inbound message handling, and split the EventLoop design into overview, write-path, and read-path
   documents with readiness pseudocode, a C++ pseudocode sketch for `CallOutboundState::admit()`, explicit first-error
   storage, queued `CloseConnection` shutdown, write-path sections ordered as dispatch, selector, then call state, and

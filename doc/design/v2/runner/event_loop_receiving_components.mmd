@@ -1,12 +1,15 @@
 flowchart LR
-    X[Socket] -->|nonblocking reads| R
+    X[Socket] -->|frame bytes| FR
     subgraph R[InboundMessageReceiver]
-        IR[IncrementalReceiver] -->|complete frame| D[WireMessageDecoder]
-        D -->|inline buffer plan| IR
+        FR[Retained frame read state] -->|complete frame| D[WireMessageDecoder]
+        D -->|verified frame and new inline buffer plan| F[IncrementalReceiverFactory]
+        F -->|create one reader; move plan into it| IR[IncrementalReceiver]
         IR -->|complete inline buffers| D
-        IR -->|progress status| OUT[InboundReceiveResult]
-        D -->|decoded message| OUT
+        D -->|decoded message| OUT[InboundReceiveResult]
+        IR -->|WouldBlock or Failed| OUT
+        FR -->|WouldBlock, PeerClosed, or Failed| OUT
     end
+    X -->|planned inline bytes| IR
     OUT -->|one result| L[EventLoop]
     L -->|publish after call-state handling| I[Inbound SPSC queue]
     I --> C[Context]
