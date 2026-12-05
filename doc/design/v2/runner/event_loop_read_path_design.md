@@ -78,10 +78,12 @@ void EventLoop::process_inbound_message(InboundMessage message) {
 
 ## InboundMessageReceiver
 
-`InboundMessageReceiver` owns the factory and at most one active per-message reader. The socket remains owned by
-`EventLoop` and is passed by reference. `InboundMessageReceiver` does not read frame or inline-buffer bytes; it creates
-the reader on demand, forwards `receive_next()`, and drops the reader after a complete message or terminal result.
-The concrete `IncrementalReceiver`, its factory-created readers, decoder interactions, and buffer ownership are
+| Component | Responsibility | Owns |
+| --- | --- | --- |
+| `InboundMessageReceiver` | Creates a reader for each message, retains it across `WouldBlock`, and drops it on completion or a terminal result | Allocator pool reference, decoder, factory, and active reader |
+
+`EventLoop` owns the socket and passes it by reference. `InboundMessageReceiver` performs no socket reads; its
+per-message readers own the frame and inline-buffer read phases. Their decoder interactions and buffer ownership are
 specified in the [IncrementalReceiver design](event_loop_incremental_receiver_design.md).
 
 ```cpp

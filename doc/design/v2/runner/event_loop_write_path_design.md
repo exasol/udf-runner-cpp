@@ -4,6 +4,15 @@ This document describes outbound message admission, selection, encoding, and tra
 readiness orchestration are described in the [design overview](event_loop_design_overview.md). The low-level protocol
 and data-stream rules linked there remain authoritative for wire behavior.
 
+## Write path components
+
+| Component | Responsibility | Owns |
+| --- | --- | --- |
+| `OutboundMessageSelector` | Prioritizes stream-0 controls and chooses the next message from a ready call | Stream-0 control FIFO, ready-call queue, and active call states |
+| `CallOutboundState` | Chooses a call's next control message or record-batch slice | Outbound schema, pending controls, close state, and one `RecordBatchSendQueueInterface` |
+| `WireMessageEncoder` | Encodes one selected message into a complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
+| `ActiveTransmission` | Continues writing one encoded transmission until completion or failure | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
+
 ## EventLoop outbound dispatch
 
 The overview calls these private helpers after inbound processing. Outbound queue admission precedes transmission:

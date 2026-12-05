@@ -12,6 +12,16 @@ size limits, and wire behavior. Reader failures propagate as exceptions: malform
 socket failures use `std::system_error`. Socket `EAGAIN` and `EWOULDBLOCK` are translated by the active reader to a
 `WouldBlock` result while preserving read progress.
 
+## Reader components
+
+| Component | Responsibility | Owns |
+| --- | --- | --- |
+| `IncrementalReceiver` | Orchestrates frame reading, then inline-buffer reading, for one message | Stage, helper factory, and active reader |
+| `IncrementalBufferReadersFactory` | Creates a frame reader at message start and an inline-buffer reader after frame decoding | Message allocator lease and borrowed decoder reference |
+| `IncrementalFrameReader` | Reads and validates the length prefix, reads the frame body, then decodes it into a plan | Allocator lease, decoder reference, prefix and frame progress, and allocator-backed frame storage |
+| `IncrementalInlineBufferReader` | Reads the planned inline buffers and constructs the typed inbound message | Allocator lease, decoder reference, decoded frame plan, partial buffers, and buffer-read progress |
+| `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and constructs typed inbound messages | No socket state |
+
 ## Message data and ownership
 
 `DecodedFramePlan` couples the verified frame with the inline-buffer sizes derived from its metadata. Each message uses
