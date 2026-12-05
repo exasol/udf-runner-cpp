@@ -6,101 +6,24 @@ sequenceDiagram
     participant D as WireMessageDecoder
 
     M->>R: receive_next(socket)
-    Note over M,R: For a new message, the factory creates this reader with a lease acquired from AllocatorPool
-    Note over K,R: Retry EINTR. Other socket read errors return Failed.
     R->>K: read fixed-size length prefix
-    alt WouldBlock while reading prefix
-        K-->>R: EAGAIN or EWOULDBLOCK
-        R-->>M: WouldBlock with prefix offset retained
-        Note over M,R: Keep this reader and resume its partial state on the next readable dispatch
-    else EOF before any prefix byte
-        K-->>R: EOF
-        R-->>M: PeerClosed
-        Note over M,R: Drop this reader after returning PeerClosed
-    else EOF after a partial prefix
-        K-->>R: EOF
-        R-->>M: Failed
-        Note over M,R: Drop this reader after returning Failed
-    else prefix complete
-        K-->>R: prefix bytes
-        R->>R: validate positive frame length within protocol limit
-        alt invalid length
-            R-->>M: Failed
-            Note over M,R: Drop this reader after returning Failed
-        else valid length
-            R->>A: Allocate exact frame body size
-            alt frame allocation fails
-                A-->>R: allocation error
-                R-->>M: Failed
-                Note over M,R: Drop this reader after returning Failed
-            else frame allocated
-                A-->>R: frame storage
-                R->>K: read frame body into allocator-backed storage
-                alt WouldBlock while reading frame body
-                    K-->>R: EAGAIN or EWOULDBLOCK
-                    R-->>M: WouldBlock with allocation and offset retained
-                    Note over M,R: Keep this reader and resume its partial state on the next readable dispatch
-                else EOF before frame body is complete
-                    K-->>R: EOF
-                    R-->>M: Failed
-                    Note over M,R: Drop this reader after returning Failed
-                else frame body complete
-                    K-->>R: frame bytes
-                    R->>D: verify frame and derive inline-buffer plan
-                    Note over R,D: DecodedFrame retains the allocator-backed bytes without copying
-                    Note over R,A: Frame deleter always retains a shared releaser and frees with the original size and alignment
-                    alt frame verification or metadata validation fails
-                        D-->>R: decode error
-                        R-->>M: Failed
-                        Note over M,R: Drop this reader after returning Failed
-                    else frame verified
-                        D-->>R: DecodedFrame and inline-buffer plan
-                        alt inline-buffer plan is empty
-                            R->>D: construct typed inbound message
-                            alt message construction fails
-                                D-->>R: decode error
-                                R-->>M: Failed
-                                Note over M,R: Drop this reader after returning Failed
-                            else message constructed
-                                D-->>R: InboundMessage
-                                R-->>M: MessageReady(InboundMessage)
-                                Note over M,R: Drop this reader after returning MessageReady
-                            end
-                        else inline buffers are planned
-                            R->>A: Allocate Arrow buffers from the message allocator
-                            Note over R,A: Arrow buffers retain a releaser when the allocator lifetime is not global
-                            alt inline-buffer allocation fails
-                                A-->>R: allocation error
-                                R-->>M: Failed
-                                Note over M,R: Drop this reader after returning Failed
-                            else inline buffers allocated
-                                A-->>R: Arrow buffers
-                                R->>K: read inline buffers incrementally
-                                alt WouldBlock while reading inline buffers
-                                    K-->>R: EAGAIN or EWOULDBLOCK
-                                    R-->>M: WouldBlock with buffer and offset retained
-                                    Note over M,R: Keep this reader and resume its partial state on the next readable dispatch
-                                else EOF before all inline bytes arrive
-                                    K-->>R: EOF
-                                    R-->>M: Failed
-                                    Note over M,R: Drop this reader after returning Failed
-                                else inline buffers complete
-                                    K-->>R: inline-buffer bytes
-                                    R->>D: construct typed inbound message
-                                    alt message construction fails
-                                        D-->>R: decode error
-                                        R-->>M: Failed
-                                        Note over M,R: Drop this reader after returning Failed
-                                    else message constructed
-                                        D-->>R: InboundMessage
-                                        R-->>M: MessageReady(InboundMessage)
-                                        Note over M,R: Drop this reader after returning MessageReady
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
+    K-->>R: prefix bytes
+    R->>R: validate frame length
+    R->>A: Allocate exact frame body size
+    A-->>R: frame storage
+    R->>K: read frame body into allocator-backed storage
+    K-->>R: frame bytes
+    R->>D: verify frame and derive inline-buffer plan
+    Note over R,D: DecodedFrame retains the allocator-backed bytes without copying
+    Note over R,A: Frame deleter retains a shared releaser and frees with the original size and alignment
+    D-->>R: DecodedFrame and inline-buffer plan
+    opt inline buffers are planned
+        R->>A: Allocate Arrow buffers from the message allocator
+        Note over R,A: Arrow buffers retain a releaser when the allocator lifetime is not global
+        A-->>R: Arrow buffers
+        R->>K: read inline buffers
+        K-->>R: inline-buffer bytes
     end
+    R->>D: construct typed inbound message
+    D-->>R: InboundMessage
+    R-->>M: MessageReady(InboundMessage)

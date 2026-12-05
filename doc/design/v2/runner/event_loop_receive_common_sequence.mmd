@@ -1,11 +1,27 @@
 sequenceDiagram
     participant L as EventLoop
     participant M as InboundMessageReceiver
+    participant F as IncrementalReceiverFactory
+    participant P as AllocatorPool
+    participant R as IncrementalReceiver
     participant V as Inbound call validation
 
     loop receive messages until WouldBlock or terminal result
         L->>M: receive_next(socket)
-        alt MessageReady(InboundMessage)
+        opt no reader is active for the next message
+            M->>F: create reader
+            F->>P: acquire allocator and lifetime policy
+            P-->>F: message allocator lease
+            F-->>M: IncrementalReceiver with lease
+        end
+        M->>R: receive_next(socket)
+        alt WouldBlock
+            R-->>M: WouldBlock
+            Note over M,R: Retain this reader and resume it on the next readable dispatch
+            M-->>L: WouldBlock
+        else MessageReady
+            R-->>M: MessageReady(InboundMessage)
+            M->>M: drop completed reader
             M-->>L: MessageReady(InboundMessage)
             L->>V: validate stream ID and call ordering
             alt invalid stream or message order
@@ -24,12 +40,14 @@ sequenceDiagram
                 V-->>L: validated CloseConnection
                 L->>L: mark peer connection closed and publish message
             end
-        else WouldBlock
-            M-->>L: WouldBlock
         else PeerClosed
+            R-->>M: PeerClosed
+            M->>M: drop reader
             M-->>L: PeerClosed
             L->>L: handle peer EOF
         else Failed
+            R-->>M: Failed(error)
+            M->>M: drop reader
             M-->>L: Failed(error)
             L->>L: store first error
         end

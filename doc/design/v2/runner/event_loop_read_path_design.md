@@ -345,18 +345,20 @@ reader coordinates both operations for exactly one message.
 
 ## IncrementalReceiver message sequence
 
-The [IncrementalReceiver message sequence](event_loop_incremental_receiver_sequence.mmd) details how one wire message is
-read, decoded, and returned. It shows partial progress and terminal outcomes for prefix, frame, and inline-buffer reads.
+The [IncrementalReceiver message sequence](event_loop_incremental_receiver_sequence.mmd) details the successful read and
+decode path for one wire message. It starts with an active reader; reader creation, `WouldBlock` retention, and terminal
+results are shown in the common inbound sequence.
 
 ![IncrementalReceiver reads one message](event_loop_incremental_receiver_sequence.svg)
 
 ## Inbound call sequences
 
-The [common inbound handoff sequence](event_loop_receive_common_sequence.mmd) starts when the
-`InboundMessageReceiver` returns a result. It shows shared stream and call-order validation before the message enters
-one of the call-specific flows.
+The [common inbound lifecycle and handoff sequence](event_loop_receive_common_sequence.mmd) shows the
+`InboundMessageReceiver` creating a reader through its factory when a message starts, retaining the reader across
+`WouldBlock`, and dropping it after completion or a terminal result. It also shows shared stream and call-order
+validation before a message enters one of the call-specific flows.
 
-![Common inbound validation handoff](event_loop_receive_common_sequence.svg)
+![Common inbound lifecycle and validation handoff](event_loop_receive_common_sequence.svg)
 
 The following sequences start after successful validation and show opening-call registration, credit for an active
 call, and call retirement:
