@@ -8,10 +8,11 @@ and data-stream rules linked there remain authoritative for wire behavior.
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
+| `OutboundMessageSender` | Admits outbound work and writes selected messages until the socket blocks | Selector, encoder, and optional active transmission |
 | `OutboundMessageSelector` | Prioritizes stream-0 controls and chooses the next message from a ready call | Stream-0 control FIFO, ready-call queue, and active call states |
 | `CallOutboundState` | Chooses a call's next control message or record-batch slice | Outbound schema, pending controls, close state, and one `RecordBatchSendQueueInterface` |
-| `WireMessageEncoder` | Encodes one selected message into a complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
-| `ActiveTransmission` | Continues writing one encoded transmission until completion or failure | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
+| `WireMessageEncoder` | Encodes one selected message into a complete wire transmission; throws on failure | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
+| `ActiveTransmission` | Continues writing one encoded transmission, reporting completion or would-block and throwing other socket failures | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
 
 ## EventLoop outbound dispatch
 
@@ -25,63 +26,96 @@ void EventLoop::admit_outbound_messages(bool notification_ready) {
     if (notification_ready) drain_outbound_notification_until_would_block();
     OutboundMessage message;
     while (!has_terminal_error() && outbound_queue_.try_dequeue(message)) {
-        selector_.admit(std::move(message));
+        outbound_sender_.admit(std::move(message));
     }
 }
 ```
 
-`write_outbound_until_would_block()` may select and immediately try a new transmission without socket-writable
-readiness. An already active transmission is continued only when the socket was reported writable. It writes the active
-frame to completion before selecting the next message, and continues until the socket would block, no message is
-selectable, or an error is stored. The selector provides per-call round-robin fairness; there is no separate
-per-dispatch write budget:
+`EventLoop` asks `OutboundMessageSender` to write after queue admission. The sender tries a newly selected message
+immediately, even without socket-writable readiness; it resumes an existing transmission only when the socket was
+reported writable. It completes one frame before selecting another, and runs until the socket would block or no
+message is selectable. The sender has no separate per-dispatch byte budget:
 
 ```cpp
 void EventLoop::write_outbound_until_would_block(bool socket_writable) {
-    auto may_write = socket_writable;
-
-    while (!has_terminal_error()) {
-        if (!active_transmission_ && may_select_outbound()) {
-            auto selected = selector_.next(max_frame_buffer_bytes_);
-            if (!selected) break;
-            active_transmission_ = encoder_.encode(std::move(*selected));
-            if (!active_transmission_) {
-                store_first_error(encoder_.error_info());
-                break;
-            }
-            may_write = true; // Try the first nonblocking write immediately.
-        }
-        if (!active_transmission_) break;
-        if (!may_write) break;
-
-        const auto result = active_transmission_->continue_write(socket_);
-        if (result.is_interrupted()) continue;
-        if (result.would_block()) break;
-        if (result.is_error()) {
-            store_first_error(result.error_info());
-            break;
-        }
-        if (result.is_complete()) {
-            active_transmission_.reset();
-            may_write = true; // A following frame can start only after this one completes.
-        }
+    if (has_terminal_error()) return;
+    try {
+        outbound_sender_.write_until_would_block(socket_, socket_writable, max_frame_buffer_bytes_);
+    } catch (const std::system_error& error) {
+        store_first_error({"IO_ERROR", error.what()});
+    } catch (const std::exception& error) {
+        store_first_error({"INTERNAL_ERROR", error.what()});
+    } catch (...) {
+        store_first_error({"INTERNAL_ERROR", "unknown outbound failure"});
     }
 }
 ```
 
-## OutboundMessageSelector
+## OutboundMessageSender
+
+`OutboundMessageSender` is the only EventLoop-facing owner of outbound selection and transmission state. EventLoop
+forwards admitted messages, call registration and retirement, and verified peer credit to it. Its write operation
+contains the selection, encoding, and transmission loop; `has_pending_write()` supplies the readiness snapshot
+without exposing `ActiveTransmission`. It is true only while a selected transmission still has bytes to write; queued
+but unselected work does not require writable interest because a newly selected transmission is tried immediately:
 
 ![EventLoop sending components](event_loop_sending_components.svg)
 
 [Mermaid source](event_loop_sending_components.mmd)
 
-`EventLoop` owns `OutboundMessageSelector`. The selector owns the stream-0 control FIFO and one
-`CallOutboundStateInterface` object for each active nonzero call; it hides both from `EventLoop`. For a nonzero
-stream, its selection algorithm chooses a ready call ID and that call's state chooses its message. The selector
-returns a `SelectedOutbound` variant containing a `ControlMessage`, `CallMessage`, or `RecordBatchSlice` to
-`EventLoop`, which passes it to `WireMessageEncoder` and owns the resulting `ActiveTransmission`. The loop finishes
-that transmission before selecting again. Each alternative carries its stream ID, including the per-call queue's
-ID on `RecordBatchSlice`.
+```cpp
+enum class WriteStatus { Complete, WouldBlock };
+
+class OutboundMessageSender final {
+public:
+    OutboundMessageSender(OutboundMessageSelector selector, WireMessageEncoder encoder);
+
+    void admit(OutboundMessage&& message);
+    void register_call(std::uint64_t stream_id);
+    std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes);
+    void retire_call(std::uint64_t stream_id);
+    [[nodiscard]] bool has_pending_write() const noexcept;
+    void write_until_would_block(socket::Socket& socket, bool socket_writable,
+                                 std::uint64_t max_frame_buffer_bytes);
+
+private:
+    OutboundMessageSelector selector_;
+    WireMessageEncoder encoder_;
+    std::optional<ActiveTransmission> active_transmission_;
+};
+
+void OutboundMessageSender::write_until_would_block(
+    socket::Socket& socket, bool socket_writable, std::uint64_t max_frame_buffer_bytes) {
+    bool may_write = socket_writable;
+    while (true) {
+        if (!active_transmission_) {
+            auto selected = selector_.next(max_frame_buffer_bytes);
+            if (!selected) return;
+            active_transmission_.emplace(encoder_.encode(std::move(*selected)));
+            may_write = true; // Try the first nonblocking write immediately.
+        }
+        if (!may_write) return;
+
+        if (active_transmission_->continue_write(socket) == WriteStatus::WouldBlock) return;
+        active_transmission_.reset(); // Complete before selecting the next message.
+        may_write = true;
+    }
+}
+```
+
+Encoding failures and non-would-block socket failures throw. `ActiveTransmission::continue_write()` reports
+`WouldBlock` for `EAGAIN` or `EWOULDBLOCK` while retaining its progress; `EINTR` is retried by the socket operation.
+EventLoop converts propagated exceptions to `ErrorInfo` at this outbound boundary and stores the first terminal error.
+
+## OutboundMessageSelector
+
+`OutboundMessageSender` owns `OutboundMessageSelector`. For a nonzero stream, the selector chooses a ready call ID and
+that call's state chooses its message. The selector returns a `SelectedOutbound` variant to the sender, which passes it
+to `WireMessageEncoder` and owns the resulting `ActiveTransmission`. The sender finishes that transmission before
+selecting again. Each alternative carries its stream ID, including the per-call queue's ID on `RecordBatchSlice`.
+
+The selector owns the stream-0 control FIFO and one `CallOutboundStateInterface` object for each active nonzero call.
+The sender hides `OutboundMessageSelector`, `CallOutboundStateInterface`, and `SelectedOutbound` from EventLoop.
 
 The selector stores accepted stream-0 messages in its control FIFO and routes call messages by their bound stream ID
 to the active call state. `OutboundMessageSelector::admit()` then marks the call ready when appropriate. An accepted
@@ -91,8 +125,8 @@ state was already retired is debug-logged and discarded; admission does not recr
 
 The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
 grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
-selector. `EventLoop` publishes that allowance to Context with the corresponding inbound message. It ignores credit
-for a retired call. `available_budget()` is an admission-accounting value, not a send-readiness test. The
+selector and sender to EventLoop, which publishes it to Context with the corresponding inbound message. The selector
+ignores credit for a retired call. `available_budget()` is an admission-accounting value, not a send-readiness test. The
 [data-stream rules](../protocol/low_level/data_stream.md#send-budget-and-resetrow_id) govern credit and the first
 batch; [stream management](stream_management.md) governs call identity.
 
@@ -165,15 +199,15 @@ selection attempt examines no more call IDs than were ready when it began.
 
 The stream-0 FIFO has priority over ready calls, except that its front `CloseConnection` waits for all previously
 accepted call work. The selector checks `has_pending_work()` on its call states for that barrier and continues to
-serve ready calls while it waits. The event loop requests that selection only when the active transmission is
+serve ready calls while it waits. The sender requests another selection only after the active transmission is
 complete. Sustained ordinary stream-0 traffic can delay calls.
 
 A call-7 batch B blocked on credit does not prevent that call's later independent `Reset` R from being selected by
 `CallOutboundState`; after credit arrives, B's next slice becomes selectable. If calls 7 and 9 remain ready, the
 selector alternates their IDs while stream 0 is empty. `ActiveTransmission` finishes each selected frame before the
-loop asks the selector for another message.
+sender asks the selector for another message.
 
-`EventLoop` does not request another selection while an `ActiveTransmission` exists. It first completes that frame,
+The sender does not request another selection while an active transmission exists. It first completes that frame,
 then calls `OutboundMessageSelector::next()`. Therefore, when `send_queue.empty()` becomes true after selecting the
 last slice, the selector cannot select the following `CloseCall` until that slice's active transmission has
 completed. The selector does not need to observe or track active transmission state.
@@ -320,15 +354,15 @@ values, and move-only ownership of each control fragment and batch.
 A selected frame already owned by `ActiveTransmission` keeps its buffers until its write completes or the loop aborts.
 
 `CloseConnection` is the last accepted connection message. The selector makes it eligible only after its call states
-report no pending work. Because `EventLoop` asks for another selection only after the active transmission completes,
+report no pending work. Because the sender asks for another selection only after the active transmission completes,
 the close cannot pass an active frame. While it waits, the selector continues to serve ready calls despite stream-0
 priority. Once the close frame completes, the loop sends no ordinary traffic and waits for the peer's close message to
 complete the exchange.
 
-Conversion, slicing, or encoding failure stores the loop's first terminal error. The loop stops ordinary socket
-work and releases unselected controls, batches, and active owners. A selected message is not retried after an encoder
-failure because the connection is terminal; successful encoding transfers buffer ownership to
-`ActiveTransmission`.
+Conversion, slicing, encoding, and non-would-block socket failures throw to the EventLoop outbound boundary, which
+stores the first terminal error. The loop stops ordinary socket work and releases unselected controls, batches, and
+active owners. A selected message is not retried after an encoder failure because the connection is terminal;
+successful encoding transfers buffer ownership to `ActiveTransmission`.
 
 An active transmission owns its encoded buffers until completion or abort, and another message is selected only after
 that transmission completes.

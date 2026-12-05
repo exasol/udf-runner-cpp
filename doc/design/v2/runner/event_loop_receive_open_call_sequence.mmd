@@ -1,7 +1,8 @@
 sequenceDiagram
     participant V as Inbound call validation
     participant L as EventLoop
-    participant S as OutboundMessageSelector
+    participant S as OutboundMessageSender
+    participant O as OutboundMessageSelector
     participant A as CallOutboundStateInterface
     participant Q as RecordBatchSendQueueInterface
     participant I as Inbound SPSC queue
@@ -9,14 +10,18 @@ sequenceDiagram
 
     V-->>L: valid new OpenCall(stream_id)
     L->>S: register_call(stream_id)
-    S->>A: create per-call outbound state
-    A-->>S: registered state
+    S->>O: register_call(stream_id)
+    O->>A: create per-call outbound state
+    A-->>O: registered state
+    O-->>S: call registered
     opt OpenCall carries verified peer credit
         L->>S: add_peer_credit(stream_id, grant)
-        S->>A: add_peer_credit(grant)
+        S->>O: add_peer_credit(stream_id, grant)
+        O->>A: add_peer_credit(grant)
         A->>Q: add_send_budget(grant)
         Q-->>A: Context allowance
-        A-->>S: Context allowance
+        A-->>O: Context allowance
+        O-->>S: Context allowance
         S-->>L: Context allowance
     end
     L->>I: publish verified OpenCall and any allowance

@@ -58,6 +58,9 @@ n/a
   extracted the per-message reader details into a dedicated IncrementalReceiver design document;
   limited the EventLoop overview to directly used components and added component tables to the write, read, and
   IncrementalReceiver design pages;
+  introduced `OutboundMessageSender` to own outbound selection, encoding, and transmission progress behind an
+  EventLoop-facing facade, routing call registration and peer credit through it, and converting outbound failures
+  through the EventLoop exception boundary;
   collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
   placed Socket after both incremental readers in the message-read sequence; and removed the receiving-components
   diagram. Extracted prefix accumulation, frame allocation and read progress, and frame decoding into

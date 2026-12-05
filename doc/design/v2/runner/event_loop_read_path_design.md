@@ -65,12 +65,14 @@ which is converted by the enclosing inbound boundary:
 ```cpp
 void EventLoop::process_inbound_message(InboundMessage message) {
     validate_stream_and_call_order(message); // Throws ProtocolError on invalid stream or message order.
-    if (message.is_new_open_call()) selector_.register_call(message.stream_id());
+    if (message.is_new_open_call()) outbound_sender_.register_call(message.stream_id());
     std::optional<std::uint32_t> allowance;
     if (!message.is_close_call()) {
-        allowance = apply_verified_peer_credit_if_present(message);
+        if (auto grant = verified_peer_credit_if_present(message)) {
+            allowance = outbound_sender_.add_peer_credit(message.stream_id(), *grant);
+        }
     }
-    if (message.is_close_call()) selector_.retire_call(message.stream_id());
+    if (message.is_close_call()) outbound_sender_.retire_call(message.stream_id());
     if (message.is_close_connection()) peer_close_received_ = true;
     publish_inbound(std::move(message), allowance);
 }

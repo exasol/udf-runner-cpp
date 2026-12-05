@@ -31,14 +31,12 @@ choices below are runner implementation policy.
 ## Transport components
 
 `EventLoop` coordinates the components it calls directly. `InboundMessageReceiver` provides the inbound message
-boundary; the selector, encoder, and active transmission provide the outbound message boundary:
+boundary, and `OutboundMessageSender` hides outbound selection, encoding, and transmission:
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
-| `OutboundMessageSelector` | Chooses the next outbound control message or ready call message | Pending stream-0 controls and call-selection state |
-| `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
-| `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
-| `InboundMessageReceiver` | Creates and retires one reader per message, preserving it while the socket would block | Allocator pool reference, `WireMessageDecoder`, factory, and active reader |
+| `OutboundMessageSender` | Admits outbound messages, maintains call lifecycle and peer credit, and writes selected messages until the socket blocks | Outbound selection and transmission progress |
+| `InboundMessageReceiver` | Creates and retires one reader per message, preserving it while the socket would block | Per-message reader lifecycle state |
 
 See the [write path design](event_loop_write_path_design.md), [read path design](event_loop_read_path_design.md), and
 [IncrementalReceiver design](event_loop_incremental_receiver_design.md) for path-specific component behavior and
@@ -54,8 +52,7 @@ reads the other's mutable transport or dispatch state directly.
 | --- | --- |
 | Connected nonblocking `socket::Socket` | Loop; scheduler thread only |
 | `InboundMessageReceiver` | Loop; scheduler thread only |
-| `OutboundMessageSelector` | Loop; scheduler thread only |
-| `WireMessageEncoder` and `ActiveTransmission` | Loop; scheduler thread only |
+| `OutboundMessageSender` | Loop; scheduler thread only |
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |
 | Inbound blocking SPSC queue | Scheduler produces; Context consumes |
 | Staged inbound message and observed terminal result | Loop's Context-facing endpoint; Context thread only |
@@ -64,9 +61,9 @@ reads the other's mutable transport or dispatch state directly.
 `BackgroundThreadImpl` forwards Context-facing calls; staging belongs to the loop's Context-facing endpoint so direct
 pool scheduling has identical behavior. It is not shared with the scheduler-side `InboundMessageReceiver`.
 
-Per-call outbound transport state is owned by the selector; its implementation and per-call queue are described in the
+Per-call outbound transport state is owned by the sender; its implementation and per-call queue are described in the
 [write path design](event_loop_write_path_design.md#calloutboundstate). EventLoop holds no worker `Call` object and
-accesses outbound state only through `OutboundMessageSelector`. It also owns inbound schema state.
+accesses outbound state only through `OutboundMessageSender`. It also owns inbound schema state.
 Context retains the authoritative worker-facing registry and stream validation described in
 [stream management](stream_management.md). Transport state
 is created for a locally accepted opening message or a validated peer opening message and is retired on close. Late
@@ -89,7 +86,7 @@ lifetime.
 ```cpp
 std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
     auto socket_interest = EpollInterest::Readable | EpollInterest::Error | EpollInterest::Hangup;
-    if (active_transmission_.has_pending_bytes()) {
+    if (outbound_sender_.has_pending_write()) {
         socket_interest |= EpollInterest::Writable;
     }
 
