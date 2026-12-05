@@ -38,8 +38,8 @@ n/a
 ## Internal
 
 - #160: Specified v2 EventLoop transport components, split outbound enqueue and selection sequences, inbound
-  receive pipeline and call-state sequences, defined a per-message `IncrementalReceiver` that reads and decodes one
-  complete message while retaining partial prefix, frame, and inline-buffer progress, moved allocator acquisition and
+  receive pipeline and call-state sequences, defined a per-message `IncrementalReceiver` that coordinates the frame
+  and inline-buffer readers for one complete message, moved allocator acquisition and
   lifetime-policy lookup to its factory, and documented `InboundMessageReceiver` as the reader lifecycle owner,
   extracted inbound message handling, and split the EventLoop design into overview, write-path, and read-path
   documents with readiness pseudocode, a C++ pseudocode sketch for `CallOutboundState::admit()`, explicit first-error
@@ -51,11 +51,15 @@ n/a
   common inbound lifecycle sequence, which shows factory creation, `WouldBlock` retention, and terminal-result handling;
   moved frame decoding into `IncrementalFrameReader` and typed inbound-message construction into
   `IncrementalInlineBufferReader`;
+  moved length-prefix accumulation, validation, and frame allocation from `IncrementalReceiver` into
+  `IncrementalFrameReader`;
   collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
   placed Socket after both incremental readers in the message-read sequence; and removed the receiving-components
-  diagram. Extracted frame allocation and read progress into `IncrementalFrameReader`, and inline-buffer plan,
+  diagram. Extracted prefix accumulation, frame allocation and read progress, and frame decoding into
+  `IncrementalFrameReader`, and inline-buffer plan,
   allocation, and read progress into `IncrementalInlineBufferReader`. `IncrementalReceiver` uses a per-message helper
-  factory to create both readers once their inputs are available, while retaining message-stage orchestration.
+  factory to create the frame reader at message start and the inline-buffer reader when its plan is available, while
+  retaining message-stage orchestration.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind

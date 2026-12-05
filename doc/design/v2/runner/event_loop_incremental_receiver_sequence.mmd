@@ -8,18 +8,18 @@ sequenceDiagram
     participant A as Message Allocator
     participant D as WireMessageDecoder
 
-    Note over R,H: Per-message factory holds the allocator lease and borrowed decoder, creating each helper when its input is ready
+    Note over R,H: Factory holds the allocator lease and decoder, creating the frame reader at message start and the inline reader when its plan is ready
     M->>R: receive_next(socket)
-    R->>K: read fixed-size length prefix
-    K-->>R: prefix bytes
-    R->>R: validate frame length
-    R->>H: create_frame_reader(frame_size)
-    H->>A: Allocate exact frame body size
-    A-->>H: frame storage
-    H->>F: construct reader with lease, frame storage, and decoder
+    R->>H: create_frame_reader()
+    H->>F: construct reader with lease and decoder
     F-->>H: initialized frame reader
     H-->>R: IncrementalFrameReader
     R->>F: read_next(socket)
+    F->>K: read fixed-size length prefix
+    K-->>F: prefix bytes
+    F->>F: validate frame length
+    F->>A: Allocate exact frame body size
+    A-->>F: frame storage
     F->>K: read frame body into allocator-backed storage
     K-->>F: frame bytes
     F->>D: decode_frame(completed frame storage)

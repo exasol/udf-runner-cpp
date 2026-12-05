@@ -234,16 +234,17 @@ InboundReceiveResult InboundMessageReceiver::receive_next(socket::Socket& socket
 }
 ```
 
-The `IncrementalReceiver` owns only the prefix and high-level stage state for one message. `IncrementalFrameReader`
-owns frame allocation, partial frame-read progress, and frame decoding. `IncrementalInlineBufferReader` owns the
-decoded frame plan, Arrow buffers, partial buffer-read progress, and typed message construction. Both readers call the
-stateless `WireMessageDecoder` when their input is complete:
+The `IncrementalReceiver` owns only high-level stage state for one message. `IncrementalFrameReader` owns the 4-byte
+length prefix, its partial-read progress, frame-size validation, frame allocation and body-read progress, and frame
+decoding. `IncrementalInlineBufferReader` owns the decoded frame plan, Arrow buffers, partial buffer-read progress,
+and typed message construction. Both readers call the stateless `WireMessageDecoder` when their input is complete:
 
 ```cpp
 enum class IncrementalReadStatus { Complete, WouldBlock };
+enum class FrameReadStatus { Complete, WouldBlock, PeerClosed };
 
 struct FrameReadResult {
-    IncrementalReadStatus status;
+    FrameReadStatus status;
     std::optional<DecodedFramePlan> plan; // Set only for Complete.
 };
 
@@ -254,15 +255,20 @@ struct InlineBufferReadResult {
 
 class IncrementalFrameReader final {
 public:
-    IncrementalFrameReader(MessageAllocatorLease allocator, WireMessageDecoder& decoder,
-                           std::shared_ptr<std::uint8_t> frame_bytes, std::size_t frame_size);
+    IncrementalFrameReader(MessageAllocatorLease allocator, WireMessageDecoder& decoder);
     [[nodiscard]] FrameReadResult read_next(socket::Socket& socket);
 
 private:
+    enum class PrefixReadStatus { Complete, WouldBlock, PeerClosed };
+    [[nodiscard]] PrefixReadStatus read_length_prefix(socket::Socket& socket);
+    [[nodiscard]] std::shared_ptr<std::uint8_t> allocate_frame_storage(std::size_t frame_size) const;
+
     MessageAllocatorLease allocator_;
     WireMessageDecoder& decoder_; // Borrowed from InboundMessageReceiver.
+    std::array<std::uint8_t, 4> length_prefix_{};
+    std::size_t prefix_bytes_read_{};
+    std::size_t frame_size_{}; // Zero until the complete prefix has been validated.
     std::shared_ptr<std::uint8_t> frame_bytes_;
-    std::size_t frame_size_{};
     std::size_t frame_bytes_read_{};
 };
 
@@ -286,7 +292,7 @@ class IncrementalBufferReadersFactory final {
 public:
     IncrementalBufferReadersFactory(MessageAllocatorLease allocator, WireMessageDecoder& decoder);
     // Allocation failures throw; returned readers are fully initialized.
-    [[nodiscard]] std::unique_ptr<IncrementalFrameReader> create_frame_reader(std::size_t frame_size);
+    [[nodiscard]] std::unique_ptr<IncrementalFrameReader> create_frame_reader();
     [[nodiscard]] std::unique_ptr<IncrementalInlineBufferReader> create_inline_buffer_reader(DecodedFramePlan plan);
 
 private:
@@ -300,10 +306,8 @@ public:
     [[nodiscard]] InboundReceiveResult receive_next(socket::Socket& socket) override;
 
 private:
-    enum class Stage { LengthPrefix, Frame, InlineBuffers };
-    Stage stage_{Stage::LengthPrefix};
-    std::array<std::uint8_t, 4> length_prefix_;
-    std::size_t prefix_bytes_read_{};
+    enum class Stage { Frame, InlineBuffers };
+    Stage stage_{Stage::Frame};
     IncrementalBufferReadersFactory reader_factory_;
     std::unique_ptr<IncrementalFrameReader> frame_reader_;
     std::unique_ptr<IncrementalInlineBufferReader> inline_buffer_reader_;
@@ -315,8 +319,16 @@ decoder exceptions propagate to the EventLoop boundary:
 
 ```cpp
 FrameReadResult IncrementalFrameReader::read_next(socket::Socket& socket) {
-    if (!read_frame_body_until_complete(socket)) return {IncrementalReadStatus::WouldBlock, {}};
-    return {IncrementalReadStatus::Complete, decoder_.decode_frame(frame_bytes_, frame_size_)};
+    const auto prefix_status = read_length_prefix(socket);
+    if (prefix_status == PrefixReadStatus::WouldBlock) return {FrameReadStatus::WouldBlock, {}};
+    if (prefix_status == PrefixReadStatus::PeerClosed) return {FrameReadStatus::PeerClosed, {}};
+    if (frame_size_ == 0) {
+        frame_size_ = parse_frame_length(length_prefix_);
+        validate_frame_length(frame_size_); // Positive and at most the protocol limit.
+        frame_bytes_ = allocate_frame_storage(frame_size_);
+    }
+    if (!read_frame_body_until_complete(socket)) return {FrameReadStatus::WouldBlock, {}};
+    return {FrameReadStatus::Complete, decoder_.decode_frame(frame_bytes_, frame_size_)};
 }
 
 InlineBufferReadResult IncrementalInlineBufferReader::read_next(socket::Socket& socket) {
@@ -326,12 +338,14 @@ InlineBufferReadResult IncrementalInlineBufferReader::read_next(socket::Socket& 
 }
 ```
 
-The 4-byte length prefix uses fixed-size `IncrementalReceiver` storage. Once the full prefix is available, the receiver
-validates that the frame length is positive and within the protocol limit (2 GiB), then calls
-`IncrementalBufferReadersFactory::create_frame_reader()`. The factory allocates exactly that many bytes through the
-message allocator's `arrow::MemoryPool` interface and constructs a frame reader initialized with the frame storage and
-size. The frame reader's shared-pointer deleter retains the allocator as a `MessageBufferReleaser` and calls `Free`
-with the original size and alignment. When the read completes, `IncrementalFrameReader` calls
+`IncrementalReceiver` creates the frame reader before any message bytes are read. The frame reader accumulates the
+4-byte prefix across `WouldBlock` results and validates that its decoded length is positive and within the protocol
+limit (2 GiB). EOF before any prefix byte returns `PeerClosed`; EOF after a partial prefix throws `ProtocolError`.
+After validation, the reader allocates exactly the frame size through the message allocator's `arrow::MemoryPool`
+interface and reads the body, retaining both prefix and body progress across `WouldBlock`.
+
+The frame reader's shared-pointer deleter retains the allocator as a `MessageBufferReleaser` and calls `Free` with the
+original size and alignment. When the body is complete, `IncrementalFrameReader` calls
 `WireMessageDecoder::decode_frame()`. The ownership-taking `DecodedFrame::decode()` overload verifies the FlatBuffer
 and retains the storage without copying; the span overload remains available for callers that need copy semantics.
 The reader returns the resulting `DecodedFramePlan` to `IncrementalReceiver`, which passes it to the inline-buffer
@@ -339,15 +353,18 @@ reader factory.
 
 ```cpp
 std::unique_ptr<IncrementalFrameReader>
-IncrementalBufferReadersFactory::create_frame_reader(std::size_t size) {
+IncrementalBufferReadersFactory::create_frame_reader() {
+    return std::make_unique<IncrementalFrameReader>(allocator_, decoder_);
+}
+
+std::shared_ptr<std::uint8_t>
+IncrementalFrameReader::allocate_frame_storage(std::size_t size) const {
     constexpr auto alignment = alignof(std::max_align_t);
     auto* bytes = static_cast<std::uint8_t*>(allocator_.allocator->Allocate(
         static_cast<std::int64_t>(size), alignment));
     if (!bytes) throw std::bad_alloc();
-    auto frame_bytes = std::shared_ptr<std::uint8_t>(
+    return std::shared_ptr<std::uint8_t>(
         bytes, FrameBufferDeleter{allocator_.allocator, static_cast<std::int64_t>(size), alignment});
-    auto reader = std::make_unique<IncrementalFrameReader>(allocator_, decoder_, std::move(frame_bytes), size);
-    return reader;
 }
 ```
 
@@ -392,14 +409,12 @@ typed message:
 ```cpp
 InboundReceiveResult IncrementalReceiver::receive_next(socket::Socket& socket) {
     while (true) {
-        if (stage_ == Stage::LengthPrefix) {
-            if (auto result = read_length_prefix(socket)) return *result;
-            const auto frame_size = parse_frame_length(length_prefix_);
-            frame_reader_ = reader_factory_.create_frame_reader(frame_size);
-            stage_ = Stage::Frame;
-        } else if (stage_ == Stage::Frame) {
+        if (stage_ == Stage::Frame) {
+            if (!frame_reader_) frame_reader_ = reader_factory_.create_frame_reader();
             auto frame = frame_reader_->read_next(socket);
-            if (frame.status == IncrementalReadStatus::WouldBlock) return would_block();
+            if (frame.status == FrameReadStatus::WouldBlock) return would_block();
+            if (frame.status == FrameReadStatus::PeerClosed) return peer_closed();
+            frame_reader_.reset();
             inline_buffer_reader_ = reader_factory_.create_inline_buffer_reader(
                 std::move(*frame.plan));
             stage_ = Stage::InlineBuffers;
@@ -412,10 +427,10 @@ InboundReceiveResult IncrementalReceiver::receive_next(socket::Socket& socket) {
 }
 ```
 
-`IncrementalReceiver` creates the frame reader only after validating the prefix length, then creates the inline-buffer
-reader from the completed frame plan. Each reader is fully initialized by the factory and exposes no `begin()` method.
-The frame and inline-buffer readers return `WouldBlock` while retaining their progress. EOF in either helper is a
-`ProtocolError`; only the prefix reader can return `PeerClosed`, and only when EOF occurs before any prefix byte.
+`IncrementalReceiver` creates the frame reader at message start and the inline-buffer reader from the completed frame
+plan. Both readers are fully initialized by the factory and expose no `begin()` method. The frame reader returns
+`WouldBlock` while retaining prefix or body progress, and returns `PeerClosed` only when EOF occurs before any prefix
+byte. EOF mid-prefix, mid-frame, or before all planned inline buffers arrive throws `ProtocolError`.
 `WireMessageDecoder::decode_frame()` validates the FlatBuffer structure, supported buffer transport, buffer count and
 lengths, and total message size before the inline-buffer reader allocates. An empty plan makes the inline-buffer
 reader's `read_next()` complete immediately with an `InboundMessage` after message construction.
@@ -432,8 +447,9 @@ released by their owners.
 `arrow::Buffer` remains internal and does not appear in public Context or Call interfaces; see the
 [allocator-pool lifetime policy](allocator_pool_design.md#allocator-interfaces-and-buffer-release).
 
-The per-message reader reports `PeerClosed` only when EOF occurs before any prefix byte. EOF mid-prefix, mid-frame, or
-before all planned inline buffers arrive throws `ProtocolError`. Socket operations retry `EINTR`, return `WouldBlock`
+The frame reader reports `PeerClosed` only when EOF occurs before any prefix byte, and `IncrementalReceiver` forwards
+that result. EOF mid-prefix, mid-frame, or before all planned inline buffers arrive throws `ProtocolError`. Socket
+operations retry `EINTR`, return `WouldBlock`
 for `EAGAIN` or `EWOULDBLOCK`, and throw `std::system_error` for other I/O failures. The inline-buffer reader returns
 `Complete` with an `InboundMessage` only after `make_message()` succeeds. The readers do not validate call ordering or
 change call state.
