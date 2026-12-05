@@ -1,14 +1,14 @@
 sequenceDiagram
     participant M as InboundMessageReceiver
     participant R as IncrementalReceiver
-    participant K as Socket
     participant H as IncrementalBufferReadersFactory
     participant F as IncrementalFrameReader
     participant B as IncrementalInlineBufferReader
+    participant K as Socket
     participant A as Message Allocator
     participant D as WireMessageDecoder
 
-    Note over R,H: Per-message factory holds the allocator lease and creates each helper when its input is ready
+    Note over R,H: Per-message factory holds the allocator lease and borrowed decoder, creating each helper when its input is ready
     M->>R: receive_next(socket)
     R->>K: read fixed-size length prefix
     K-->>R: prefix bytes
@@ -16,18 +16,18 @@ sequenceDiagram
     R->>H: create_frame_reader(frame_size)
     H->>A: Allocate exact frame body size
     A-->>H: frame storage
-    H->>F: construct reader with lease and frame storage
+    H->>F: construct reader with lease, frame storage, and decoder
     F-->>H: initialized frame reader
     H-->>R: IncrementalFrameReader
     R->>F: read_next(socket)
     F->>K: read frame body into allocator-backed storage
     K-->>F: frame bytes
-    F-->>R: completed frame storage
-    R->>D: verify frame and derive inline-buffer plan
-    Note over R,D: DecodedFrame retains the allocator-backed bytes without copying
+    F->>D: decode_frame(completed frame storage)
+    Note over F,D: DecodedFrame retains the allocator-backed bytes without copying
     Note over F,A: Frame deleter retains a shared releaser and frees with the original size and alignment
-    D-->>R: DecodedFrame and inline-buffer plan
-    R->>H: create_inline_buffer_reader(plan)
+    D-->>F: DecodedFramePlan
+    F-->>R: completed DecodedFramePlan
+    R->>H: create_inline_buffer_reader(decoded plan)
     alt inline buffers are planned
         H->>A: Allocate Arrow buffers from the message allocator
         Note over H,A: Buffer owner retains a releaser when the allocator lifetime is not global
@@ -35,7 +35,7 @@ sequenceDiagram
     else plan is empty
         H->>H: create empty ReceivedInlineBuffers
     end
-    H->>B: construct reader with lease, plan, and buffers
+    H->>B: construct reader with lease, decoder, decoded plan, and buffers
     B-->>H: initialized inline-buffer reader
     H-->>R: IncrementalInlineBufferReader
     R->>B: read_next(socket)
@@ -43,7 +43,7 @@ sequenceDiagram
         B->>K: read inline buffers
         K-->>B: inline-buffer bytes
     end
-    B-->>R: completed ReceivedInlineBuffers
-    R->>D: construct typed inbound message
-    D-->>R: InboundMessage
+    B->>D: make_message(decoded frame, completed buffers)
+    D-->>B: InboundMessage
+    B-->>R: completed InboundMessage
     R-->>M: MessageReady(InboundMessage)

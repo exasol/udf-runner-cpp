@@ -49,8 +49,10 @@ n/a
   EventLoop exception-to-`ErrorInfo` boundary for inbound failures, and documented
   allocator-pool lifetime contracts at the EventLoop boundary. Split the IncrementalReceiver success path from the
   common inbound lifecycle sequence, which shows factory creation, `WouldBlock` retention, and terminal-result handling;
+  moved frame decoding into `IncrementalFrameReader` and typed inbound-message construction into
+  `IncrementalInlineBufferReader`;
   collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
-  placed Socket to the right of IncrementalReceiver in the message-read sequence; and removed the receiving-components
+  placed Socket after both incremental readers in the message-read sequence; and removed the receiving-components
   diagram. Extracted frame allocation and read progress into `IncrementalFrameReader`, and inline-buffer plan,
   allocation, and read progress into `IncrementalInlineBufferReader`. `IncrementalReceiver` uses a per-message helper
   factory to create both readers once their inputs are available, while retaining message-stage orchestration.
