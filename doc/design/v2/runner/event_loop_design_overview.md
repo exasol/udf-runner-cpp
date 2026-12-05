@@ -30,7 +30,7 @@ choices below are runner implementation policy.
 
 ## Transport components
 
-`EventLoop` coordinates seven scheduler-side components. `InboundMessageReceiver` composes incremental socket receive
+`EventLoop` coordinates its scheduler-side components. `InboundMessageReceiver` composes incremental socket receive
 and decoding; the outbound encoder converts selected messages without doing socket I/O:
 
 | Component | Responsibility | Owns |
@@ -40,7 +40,10 @@ and decoding; the outbound encoder converts selected messages without doing sock
 | `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
 | `InboundMessageReceiver` | Creates and retires one reader per message, preserving it while the socket would block | Allocator pool reference, `WireMessageDecoder`, factory, and active reader |
-| `IncrementalReceiver` | Reads and decodes one complete wire message | Message allocator lease, decoder reference, fixed prefix, allocator-backed frame storage and progress, private inline-buffer plan, and incomplete Arrow buffers |
+| `IncrementalReceiver` | Orchestrates prefix reading, frame decoding, and typed message construction | Decoder reference, fixed prefix and progress, stage, helper factory, active readers, and decoded frame |
+| `IncrementalBufferReadersFactory` | Creates initialized frame and inline-buffer readers when their size or plan is known | Per-message allocator lease |
+| `IncrementalFrameReader` | Allocates and incrementally reads one frame body | Message allocator lease, allocator-backed frame storage, and frame-read progress |
+| `IncrementalInlineBufferReader` | Allocates and incrementally reads planned inline buffers | Message allocator lease, inline-buffer plan, partial Arrow buffers, and buffer-read progress |
 | `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and creates typed inbound messages | No socket state; called by the active `IncrementalReceiver` |
 
 See the [write path design](event_loop_write_path_design.md) and
@@ -56,7 +59,7 @@ reads the other's mutable transport or dispatch state directly.
 | State | Owner and access |
 | --- | --- |
 | Connected nonblocking `socket::Socket` | Loop; scheduler thread only |
-| `InboundMessageReceiver`, `IncrementalReceiver`, and `WireMessageDecoder` | Loop; scheduler thread only |
+| `InboundMessageReceiver`, `IncrementalReceiver`, the helper factory and both incremental read helpers, and `WireMessageDecoder` | Loop; scheduler thread only |
 | `OutboundMessageSelector` and its `CallOutboundState` instances | Loop; scheduler thread only |
 | `WireMessageEncoder` and `ActiveTransmission` | Loop; scheduler thread only |
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |

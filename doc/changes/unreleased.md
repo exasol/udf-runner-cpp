@@ -50,7 +50,9 @@ n/a
   common inbound lifecycle sequence, which shows factory creation, `WouldBlock` retention, and terminal-result handling;
   collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
   placed Socket to the right of IncrementalReceiver in the message-read sequence; and removed the receiving-components
-  diagram.
+  diagram. Extracted frame allocation and read progress into `IncrementalFrameReader`, and inline-buffer plan,
+  allocation, and read progress into `IncrementalInlineBufferReader`. `IncrementalReceiver` uses a per-message helper
+  factory to create both readers once their inputs are available, while retaining message-stage orchestration.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind

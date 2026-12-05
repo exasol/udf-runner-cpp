@@ -2,28 +2,48 @@ sequenceDiagram
     participant M as InboundMessageReceiver
     participant R as IncrementalReceiver
     participant K as Socket
+    participant H as IncrementalBufferReadersFactory
+    participant F as IncrementalFrameReader
+    participant B as IncrementalInlineBufferReader
     participant A as Message Allocator
     participant D as WireMessageDecoder
 
+    Note over R,H: Per-message factory holds the allocator lease and creates each helper when its input is ready
     M->>R: receive_next(socket)
     R->>K: read fixed-size length prefix
     K-->>R: prefix bytes
     R->>R: validate frame length
-    R->>A: Allocate exact frame body size
-    A-->>R: frame storage
-    R->>K: read frame body into allocator-backed storage
-    K-->>R: frame bytes
+    R->>H: create_frame_reader(frame_size)
+    H->>A: Allocate exact frame body size
+    A-->>H: frame storage
+    H->>F: construct reader with lease and frame storage
+    F-->>H: initialized frame reader
+    H-->>R: IncrementalFrameReader
+    R->>F: read_next(socket)
+    F->>K: read frame body into allocator-backed storage
+    K-->>F: frame bytes
+    F-->>R: completed frame storage
     R->>D: verify frame and derive inline-buffer plan
     Note over R,D: DecodedFrame retains the allocator-backed bytes without copying
-    Note over R,A: Frame deleter retains a shared releaser and frees with the original size and alignment
+    Note over F,A: Frame deleter retains a shared releaser and frees with the original size and alignment
     D-->>R: DecodedFrame and inline-buffer plan
-    opt inline buffers are planned
-        R->>A: Allocate Arrow buffers from the message allocator
-        Note over R,A: Arrow buffers retain a releaser when the allocator lifetime is not global
-        A-->>R: Arrow buffers
-        R->>K: read inline buffers
-        K-->>R: inline-buffer bytes
+    R->>H: create_inline_buffer_reader(plan)
+    alt inline buffers are planned
+        H->>A: Allocate Arrow buffers from the message allocator
+        Note over H,A: Buffer owner retains a releaser when the allocator lifetime is not global
+        A-->>H: Arrow buffers
+    else plan is empty
+        H->>H: create empty ReceivedInlineBuffers
     end
+    H->>B: construct reader with lease, plan, and buffers
+    B-->>H: initialized inline-buffer reader
+    H-->>R: IncrementalInlineBufferReader
+    R->>B: read_next(socket)
+    opt inline buffers are planned
+        B->>K: read inline buffers
+        K-->>B: inline-buffer bytes
+    end
+    B-->>R: completed ReceivedInlineBuffers
     R->>D: construct typed inbound message
     D-->>R: InboundMessage
     R-->>M: MessageReady(InboundMessage)

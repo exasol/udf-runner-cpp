@@ -222,11 +222,71 @@ InboundReceiveResult InboundMessageReceiver::receive_next(socket::Socket& socket
 }
 ```
 
-The concrete `IncrementalReceiver` owns the complete socket-read state for one message. It reads the 4-byte length
-prefix and frame, asks `WireMessageDecoder` to verify the frame and derive the inline-buffer plan, reads every planned
-inline buffer, then asks the decoder to construct the typed `InboundMessage`:
+The `IncrementalReceiver` owns the prefix and high-level stage state for one message. It decodes the completed frame
+and constructs the typed `InboundMessage`. `IncrementalFrameReader` owns frame allocation and partial frame-read
+progress; `IncrementalInlineBufferReader` owns the decoded inline-buffer plan, Arrow buffers, and partial buffer-read
+progress:
 
 ```cpp
+enum class IncrementalReadStatus { Complete, WouldBlock, Failed };
+
+struct FrameReadResult {
+    IncrementalReadStatus status;
+    std::shared_ptr<const std::uint8_t> bytes; // Set only for Complete.
+    std::size_t size{};
+    std::optional<ErrorInfo> error;            // Set only for Failed.
+};
+
+struct InlineBufferReadResult {
+    IncrementalReadStatus status;
+    std::optional<ReceivedInlineBuffers> buffers; // Set only for Complete.
+    std::optional<ErrorInfo> error;                // Set only for Failed.
+};
+
+class IncrementalFrameReader final {
+public:
+    IncrementalFrameReader(MessageAllocatorLease allocator,
+                           std::shared_ptr<std::uint8_t> frame_bytes, std::size_t frame_size);
+    [[nodiscard]] FrameReadResult read_next(socket::Socket& socket);
+
+private:
+    MessageAllocatorLease allocator_;
+    std::shared_ptr<std::uint8_t> frame_bytes_;
+    std::size_t frame_size_{};
+    std::size_t frame_bytes_read_{};
+};
+
+class IncrementalInlineBufferReader final {
+public:
+    IncrementalInlineBufferReader(MessageAllocatorLease allocator, InlineBufferPlan plan,
+                                  std::unique_ptr<ReceivedInlineBuffers> buffers);
+    [[nodiscard]] InlineBufferReadResult read_next(socket::Socket& socket);
+
+private:
+    MessageAllocatorLease allocator_;
+    InlineBufferPlan plan_;
+    std::size_t inline_buffer_index_{};
+    std::size_t inline_buffer_bytes_read_{};
+    std::unique_ptr<ReceivedInlineBuffers> pending_inline_buffers_;
+};
+
+template <typename Reader>
+struct ReaderCreationResult {
+    std::unique_ptr<Reader> reader;
+    std::optional<ErrorInfo> error;
+};
+
+class IncrementalBufferReadersFactory final {
+public:
+    explicit IncrementalBufferReadersFactory(MessageAllocatorLease allocator);
+    [[nodiscard]] ReaderCreationResult<IncrementalFrameReader> create_frame_reader(std::size_t frame_size);
+    [[nodiscard]] ReaderCreationResult<IncrementalInlineBufferReader> create_inline_buffer_reader(
+        InlineBufferPlan plan);
+
+private:
+    MessageAllocatorLease allocator_;
+};
+
 class IncrementalReceiver final : public IncrementalReceiverInterface {
 public:
     IncrementalReceiver(MessageAllocatorLease allocator, WireMessageDecoder& decoder);
@@ -234,83 +294,104 @@ public:
 
 private:
     enum class Stage { LengthPrefix, Frame, InlineBuffers };
-    MessageAllocatorLease allocator_; // One allocator acquired by the factory for this message.
     WireMessageDecoder& decoder_;   // Borrowed; InboundMessageReceiver outlives this reader.
     Stage stage_{Stage::LengthPrefix};
     std::array<std::uint8_t, 4> length_prefix_;
     std::size_t prefix_bytes_read_{};
-    std::shared_ptr<std::uint8_t> frame_bytes_; // Mutable until the complete frame is decoded.
-    std::size_t frame_size_{};
-    std::size_t frame_bytes_read_{};
+    IncrementalBufferReadersFactory reader_factory_;
+    std::unique_ptr<IncrementalFrameReader> frame_reader_;
+    std::unique_ptr<IncrementalInlineBufferReader> inline_buffer_reader_;
     std::shared_ptr<const protocol::DecodedFrame> decoded_frame_;
-    InlineBufferPlan inline_buffer_plan_; // Private; never passed back to InboundMessageReceiver.
-    std::size_t inline_buffer_index_{};
-    std::size_t inline_buffer_bytes_read_{};
-    std::unique_ptr<ReceivedInlineBuffers> pending_inline_buffers_;
 };
 ```
 
-The 4-byte length prefix uses fixed-size reader storage. Once the full prefix is available, the reader validates that the
-frame length is positive and within the protocol limit (2 GiB), then allocates exactly that many bytes through the
-message allocator's `arrow::MemoryPool` interface. It wraps the allocation in a shared pointer whose deleter retains
-the allocator as a `MessageBufferReleaser` and calls `Free` with the original size and alignment. The ownership-taking
-`DecodedFrame::decode()` overload verifies the FlatBuffer and retains the shared storage without copying; the span
-overload remains available for callers that need copy semantics.
+The 4-byte length prefix uses fixed-size `IncrementalReceiver` storage. Once the full prefix is available, the receiver
+validates that the frame length is positive and within the protocol limit (2 GiB), then calls
+`IncrementalBufferReadersFactory::create_frame_reader()`. The factory allocates exactly that many bytes through the
+message allocator's `arrow::MemoryPool` interface and constructs a frame reader initialized with the frame storage and
+size. The frame reader's shared-pointer deleter retains the allocator as a `MessageBufferReleaser` and calls `Free`
+with the original size and alignment. When the read completes, the reader transfers the shared storage to
+`IncrementalReceiver`; the ownership-taking `DecodedFrame::decode()` overload verifies the FlatBuffer and retains that
+storage without copying. The span overload remains available for callers that need copy semantics.
 
 ```cpp
-void IncrementalReceiver::allocate_frame(std::size_t size) {
+ReaderCreationResult<IncrementalFrameReader> IncrementalBufferReadersFactory::create_frame_reader(std::size_t size) {
     constexpr auto alignment = alignof(std::max_align_t);
     auto* bytes = static_cast<std::uint8_t*>(allocator_.allocator->Allocate(
         static_cast<std::int64_t>(size), alignment));
-    frame_bytes_ = std::shared_ptr<std::uint8_t>(
+    if (!bytes) return {nullptr, allocation_error()};
+    auto frame_bytes = std::shared_ptr<std::uint8_t>(
         bytes, FrameBufferDeleter{allocator_.allocator, static_cast<std::int64_t>(size), alignment});
-    frame_size_ = size;
+    auto reader = std::make_unique<IncrementalFrameReader>(allocator_, std::move(frame_bytes), size);
+    return {std::move(reader), std::nullopt};
 }
 ```
 
 The frame buffer and decoded frame share this ownership. A `WouldBlock` retains the allocation and read offset in the
-active reader. On a read, verification, or later message-construction failure, the last owner releases the allocation
+frame reader. On a read, verification, or later message-construction failure, the last owner releases the allocation
 exactly once. On success, the decoded frame keeps the frame bytes alive for as long as its FlatBuffer views are used.
 
-`initialize_inline_buffers()` creates the collection once; the collection retains the allocator only when it has
-buffers and the allocator does not have global lifetime:
+After frame verification, `IncrementalReceiver` passes the inline-buffer plan to
+`IncrementalBufferReadersFactory::create_inline_buffer_reader()`. The factory allocates the planned Arrow buffers
+through the message allocator and constructs the buffer reader with the plan and initialized collection. The
+collection retains the allocator only when it has buffers and the allocator does not have global lifetime:
 
 ```cpp
 IncrementalReceiver::IncrementalReceiver(MessageAllocatorLease allocator, WireMessageDecoder& decoder)
-    : allocator_(std::move(allocator)), decoder_(decoder) {}
+    : decoder_(decoder),
+      reader_factory_(std::move(allocator)) {}
 
-void IncrementalReceiver::initialize_inline_buffers() {
+ReaderCreationResult<IncrementalInlineBufferReader>
+IncrementalBufferReadersFactory::create_inline_buffer_reader(InlineBufferPlan plan) {
     std::shared_ptr<MessageBufferReleaser> allocator_lifetime;
-    if (!inline_buffer_plan_.sizes.empty() && !allocator_.allocator_has_global_lifetime) {
+    if (!plan.sizes.empty() && !allocator_.allocator_has_global_lifetime) {
         allocator_lifetime = allocator_.allocator;
     }
-    pending_inline_buffers_ =
+    auto buffers =
         std::make_unique<ReceivedInlineBuffers>(std::move(allocator_lifetime));
+    for (const auto size : plan.sizes) {
+        auto buffer = allocate_arrow_buffer(allocator_, size);
+        if (!buffer) return {nullptr, buffer.error()};
+        buffers->push_back(std::move(buffer.value()));
+    }
+    auto reader = std::make_unique<IncrementalInlineBufferReader>(
+        allocator_, std::move(plan), std::move(buffers));
+    return {std::move(reader), std::nullopt};
 }
 ```
 
-`IncrementalReceiver::receive_next()` advances through the full message and keeps all state inside the reader. Its
-frame-complete transition stores the decoder's frame and plan privately; its final transition constructs the typed
-message:
+`IncrementalReceiver::receive_next()` advances the message stages and keeps only orchestration state. The frame reader
+retains frame bytes and progress across `WouldBlock`; after decoding, the inline-buffer reader retains its plan,
+allocations, and progress the same way. On completion, each helper transfers its result to the `IncrementalReceiver`:
 
 ```cpp
 InboundReceiveResult IncrementalReceiver::receive_next(socket::Socket& socket) {
     while (true) {
         if (stage_ == Stage::LengthPrefix) {
             if (auto result = read_length_prefix(socket)) return *result;
+            const auto frame_size = parse_frame_length(length_prefix_);
+            auto created = reader_factory_.create_frame_reader(frame_size);
+            if (!created.reader) return failed(std::move(*created.error));
+            frame_reader_ = std::move(created.reader);
             stage_ = Stage::Frame;
         } else if (stage_ == Stage::Frame) {
-            if (auto result = read_frame(socket)) return *result;
-            auto decoded = decoder_.decode_frame(frame_bytes_, frame_size_);
+            auto frame = frame_reader_->read_next(socket);
+            if (frame.status == IncrementalReadStatus::WouldBlock) return would_block();
+            if (frame.status == IncrementalReadStatus::Failed) return failed(std::move(*frame.error));
+            auto decoded = decoder_.decode_frame(std::move(frame.bytes), frame.size);
             if (!decoded.plan) return failed(std::move(decoded.error));
             decoded_frame_ = std::move(decoded.plan->frame);
-            inline_buffer_plan_ = std::move(decoded.plan->inline_buffers);
-            initialize_inline_buffers();
+            auto created = reader_factory_.create_inline_buffer_reader(
+                std::move(decoded.plan->inline_buffers));
+            if (!created.reader) return failed(std::move(*created.error));
+            inline_buffer_reader_ = std::move(created.reader);
             stage_ = Stage::InlineBuffers;
         } else {
-            if (auto result = read_inline_buffers(socket)) return *result;
+            auto buffers = inline_buffer_reader_->read_next(socket);
+            if (buffers.status == IncrementalReadStatus::WouldBlock) return would_block();
+            if (buffers.status == IncrementalReadStatus::Failed) return failed(std::move(*buffers.error));
             auto decoded = decoder_.make_message(std::move(decoded_frame_),
-                                                 std::move(*pending_inline_buffers_));
+                                                 std::move(*buffers.buffers));
             if (!decoded.message) return failed(std::move(decoded.error));
             return message_ready(std::move(*decoded.message));
         }
@@ -318,19 +399,22 @@ InboundReceiveResult IncrementalReceiver::receive_next(socket::Socket& socket) {
 }
 ```
 
-The read helpers return `WouldBlock` while retaining progress and return `PeerClosed` or `Failed` according to the
-message boundary. `decode_frame()` validates the FlatBuffer structure, supported buffer transport, buffer count and
-lengths, and total message size before any inline allocation. An empty plan makes `read_inline_buffers()` complete
-immediately, then proceeds to message construction.
+`IncrementalReceiver` creates the frame reader only after validating the prefix length, then creates the inline-buffer
+reader only after decoding the frame plan. Each reader is fully initialized by the factory and exposes no `begin()`
+method. The frame and inline-buffer readers return `WouldBlock` while retaining their progress. EOF in either helper is
+`Failed`; only the prefix reader can return `PeerClosed`, and only when EOF occurs before any prefix byte.
+`decode_frame()` validates the FlatBuffer structure, supported buffer transport, buffer count and lengths, and total
+message size before the inline-buffer reader allocates. An empty plan makes its `read_next()` complete immediately with
+an empty `ReceivedInlineBuffers`, then proceeds to message construction.
 
-Each concrete reader receives one allocator lease from the factory. It uses that allocator through its
-`arrow::MemoryPool` interface for both the frame body and all inline buffers. The frame's custom deleter always keeps
-one shared `MessageBufferReleaser`, including when the allocator has global lifetime, because the frame allocation
-must be returned through `Free`. Inline buffers are stored in wire order in `ReceivedInlineBuffers`; the collection
-keeps one optional shared releaser for a non-global allocator, with its owner member declared before the buffer vector
-so buffers are destroyed first. On completion, the decoded frame and collection move into the typed inbound message.
-On failure, their owners release the allocated frame and any partial inline buffers. Empty-buffer messages need no
-collection-level owner. `arrow::Buffer` remains internal and does not appear in public Context or Call interfaces; see the
+The per-message `IncrementalBufferReadersFactory` holds the lease acquired by `IncrementalReceiverFactory` and passes
+it to each newly created reader. The frame helper's custom deleter always keeps one shared `MessageBufferReleaser`,
+including when the allocator has global lifetime, because frame storage must be returned through `Free`. The
+inline-buffer helper keeps the same shared releaser in `ReceivedInlineBuffers` only for a non-global allocator; its
+owner member is declared before the buffer vector so buffers are destroyed first. On completion, the decoded frame
+and collection move into the typed inbound message. On failure, helper-owned frame storage and partial inline buffers
+are released by their owners.
+`arrow::Buffer` remains internal and does not appear in public Context or Call interfaces; see the
 [allocator-pool lifetime policy](allocator_pool_design.md#allocator-interfaces-and-buffer-release).
 
 The per-message reader reports `PeerClosed` only when EOF occurs before any prefix byte. EOF mid-prefix, mid-frame, or
@@ -342,8 +426,8 @@ reader coordinates both operations for exactly one message.
 ## IncrementalReceiver message sequence
 
 The [IncrementalReceiver message sequence](event_loop_incremental_receiver_sequence.mmd) details the successful read and
-decode path for one wire message. It starts with an active reader; reader creation, `WouldBlock` retention, and terminal
-results are shown in the common inbound sequence.
+decode path for one wire message, including delegation to the frame and inline-buffer readers. It starts with an active
+reader; reader creation, `WouldBlock` retention, and terminal results are shown in the common inbound sequence.
 
 ![IncrementalReceiver reads one message](event_loop_incremental_receiver_sequence.svg)
 
