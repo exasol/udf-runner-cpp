@@ -126,10 +126,44 @@ struct MessageDecodeResult {
 
 class WireMessageDecoder final {
 public:
-    [[nodiscard]] FrameDecodeResult decode_frame(std::span<const std::uint8_t> bytes) const;
+    [[nodiscard]] FrameDecodeResult decode_frame(
+        std::shared_ptr<const std::uint8_t> bytes, std::size_t size) const;
     [[nodiscard]] MessageDecodeResult make_message(
         std::shared_ptr<const protocol::DecodedFrame> frame, ReceivedInlineBuffers buffers) const;
 };
+
+struct FrameBufferDeleter {
+    // Always retained so frame storage is returned through Free, including for global allocators.
+    std::shared_ptr<MessageBufferReleaser> releaser;
+    std::int64_t size;
+    std::int64_t alignment;
+
+    void operator()(std::uint8_t* bytes) const {
+        releaser->Free(bytes, size, alignment);
+    }
+};
+
+namespace protocol {
+class DecodedFrame {
+public:
+    // Takes ownership of verified frame storage without copying it.
+    [[nodiscard]] static std::shared_ptr<const DecodedFrame> decode(
+        std::shared_ptr<const std::uint8_t> bytes, std::size_t size);
+
+    // Existing callers may use this overload; it copies the supplied bytes.
+    [[nodiscard]] static std::shared_ptr<const DecodedFrame> decode(
+        std::span<const std::uint8_t> bytes);
+
+    [[nodiscard]] const Frame& frame() const {
+        return *GetFrame(bytes_.get());
+    }
+
+private:
+    DecodedFrame(std::shared_ptr<const std::uint8_t> bytes, std::size_t size);
+    std::shared_ptr<const std::uint8_t> bytes_;
+    std::size_t size_;
+};
+} // namespace protocol
 
 struct MessageAllocatorLease {
     std::shared_ptr<Allocator> allocator;
@@ -209,7 +243,8 @@ private:
     Stage stage_{Stage::LengthPrefix};
     std::array<std::uint8_t, 4> length_prefix_;
     std::size_t prefix_bytes_read_{};
-    std::vector<std::uint8_t> frame_;
+    std::shared_ptr<std::uint8_t> frame_bytes_; // Mutable until the complete frame is decoded.
+    std::size_t frame_size_{};
     std::size_t frame_bytes_read_{};
     std::shared_ptr<const protocol::DecodedFrame> decoded_frame_;
     InlineBufferPlan inline_buffer_plan_; // Private; never passed back to InboundMessageReceiver.
@@ -218,6 +253,28 @@ private:
     std::unique_ptr<ReceivedInlineBuffers> pending_inline_buffers_;
 };
 ```
+
+The 4-byte length prefix uses fixed-size reader storage. Once the full prefix is available, the reader validates that the
+frame length is positive and within the protocol limit (2 GiB), then allocates exactly that many bytes through the
+message allocator's `arrow::MemoryPool` interface. It wraps the allocation in a shared pointer whose deleter retains
+the allocator as a `MessageBufferReleaser` and calls `Free` with the original size and alignment. The ownership-taking
+`DecodedFrame::decode()` overload verifies the FlatBuffer and retains the shared storage without copying; the span
+overload remains available for callers that need copy semantics.
+
+```cpp
+void IncrementalReceiver::allocate_frame(std::size_t size) {
+    constexpr auto alignment = alignof(std::max_align_t);
+    auto* bytes = static_cast<std::uint8_t*>(allocator_.allocator->Allocate(
+        static_cast<std::int64_t>(size), alignment));
+    frame_bytes_ = std::shared_ptr<std::uint8_t>(
+        bytes, FrameBufferDeleter{allocator_.allocator, static_cast<std::int64_t>(size), alignment});
+    frame_size_ = size;
+}
+```
+
+The frame buffer and decoded frame share this ownership. A `WouldBlock` retains the allocation and read offset in the
+active reader. On a read, verification, or later message-construction failure, the last owner releases the allocation
+exactly once. On success, the decoded frame keeps the frame bytes alive for as long as its FlatBuffer views are used.
 
 `initialize_inline_buffers()` creates the collection once; the collection retains the allocator only when it has
 buffers and the allocator does not have global lifetime:
@@ -248,7 +305,7 @@ InboundReceiveResult IncrementalReceiver::receive_next(socket::Socket& socket) {
             stage_ = Stage::Frame;
         } else if (stage_ == Stage::Frame) {
             if (auto result = read_frame(socket)) return *result;
-            auto decoded = decoder_.decode_frame(frame_);
+            auto decoded = decoder_.decode_frame(frame_bytes_, frame_size_);
             if (!decoded.plan) return failed(std::move(decoded.error));
             decoded_frame_ = std::move(decoded.plan->frame);
             inline_buffer_plan_ = std::move(decoded.plan->inline_buffers);
@@ -271,12 +328,13 @@ lengths, and total message size before any inline allocation. An empty plan make
 immediately, then proceeds to message construction.
 
 Each concrete reader receives one allocator lease from the factory. It uses that allocator through its
-`arrow::MemoryPool` interface for all inline buffers and stores the resulting `arrow::Buffer` objects in wire order in
-`ReceivedInlineBuffers`. The collection keeps one optional `std::shared_ptr<MessageBufferReleaser>` for a non-global
-allocator; its owner member is declared before the buffer vector so the buffers are destroyed first. On completion,
-the collection moves into the typed inbound message and the reader releases its allocator reference. On failure, the
-reader destroys partial buffers while it still owns the allocator. Empty-buffer messages need no collection-level
-owner. `arrow::Buffer` remains internal and does not appear in public Context or Call interfaces; see the
+`arrow::MemoryPool` interface for both the frame body and all inline buffers. The frame's custom deleter always keeps
+one shared `MessageBufferReleaser`, including when the allocator has global lifetime, because the frame allocation
+must be returned through `Free`. Inline buffers are stored in wire order in `ReceivedInlineBuffers`; the collection
+keeps one optional shared releaser for a non-global allocator, with its owner member declared before the buffer vector
+so buffers are destroyed first. On completion, the decoded frame and collection move into the typed inbound message.
+On failure, their owners release the allocated frame and any partial inline buffers. Empty-buffer messages need no
+collection-level owner. `arrow::Buffer` remains internal and does not appear in public Context or Call interfaces; see the
 [allocator-pool lifetime policy](allocator_pool_design.md#allocator-interfaces-and-buffer-release).
 
 The per-message reader reports `PeerClosed` only when EOF occurs before any prefix byte. EOF mid-prefix, mid-frame, or

@@ -40,7 +40,7 @@ and decoding; the outbound encoder converts selected messages without doing sock
 | `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
 | `InboundMessageReceiver` | Creates and retires one reader per message, preserving it while the socket would block | Allocator pool reference, `WireMessageDecoder`, factory, and active reader |
-| `IncrementalReceiver` | Reads and decodes one complete wire message | Message allocator lease, decoder reference, prefix/frame/buffer progress, private inline-buffer plan, and incomplete Arrow buffers |
+| `IncrementalReceiver` | Reads and decodes one complete wire message | Message allocator lease, decoder reference, fixed prefix, allocator-backed frame storage and progress, private inline-buffer plan, and incomplete Arrow buffers |
 | `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and creates typed inbound messages | No socket state; called by the active `IncrementalReceiver` |
 
 See the [write path design](event_loop_write_path_design.md) and

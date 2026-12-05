@@ -1,13 +1,16 @@
 flowchart LR
-    X[Socket] -->|prefix, frame, inline buffers| IR
+    X[Socket] -->|length prefix| IR
+    X -->|frame body and inline buffers| IR
     L[EventLoop] -->|receive_next| M
     subgraph IN[InboundMessageReceiver]
         M[Reader lifecycle] -->|no active reader; pool and decoder| F[IncrementalReceiverFactory]
-        F -->|construct reader with lease| IR[IncrementalReceiver]
+        F -->|construct reader with allocator lease| IR[IncrementalReceiver]
         IR -->|InboundReceiveResult| M
     end
-    F -->|acquire allocator and lifetime policy| P[AllocatorPool]
+    F -->|acquire per-message allocator and lifetime policy| P[AllocatorPool]
     P -->|message allocator lease| F
+    IR -->|allocate frame and inline storage| A[Message allocator]
+    A -->|frame custom deleter always retains releaser; Arrow buffers retain it when needed| IR
     IR -->|decode frame and construct message| D[WireMessageDecoder]
     D -->|verified frame and private buffer plan| IR
     D -->|InboundMessage| IR

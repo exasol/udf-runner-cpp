@@ -12,9 +12,9 @@ but that choice remains internal to the allocator.
 ## Pool and allocator use
 
 The pool belongs to one `Context` and is not shared between contexts. `EventLoop` acquires one allocator for each
-inbound message and uses that allocator for every inline buffer belonging to the message. It does not reuse an
-allocator for another message. After message reception completes, the EventLoop preserves the allocator's lifetime
-for any buffers that still depend on it.
+inbound message and uses that allocator for the frame body and every inline buffer belonging to the message. It does
+not reuse an allocator for another message. After message reception completes, the EventLoop preserves the allocator's
+lifetime for any buffers that still depend on it.
 
 ## Allocator interfaces and buffer release
 
@@ -24,19 +24,20 @@ An allocator implements two interfaces with separate roles:
 - Arrow's `arrow::MemoryPool` serves Arrow allocations. An Arrow `RecordBatch` may retain or use this interface when
   its ownership requires it.
 
-Inbound inline data uses Arrow pool buffers allocated from that message's `Allocator`. Each pool buffer keeps a
+The frame body and inbound inline data use allocations from that message's `Allocator`. The frame is held by a custom
+deleter that calls `MessageBufferReleaser::Free` with its address, allocated size, and alignment. That deleter always
+retains a `std::shared_ptr<MessageBufferReleaser>` to the allocator, including when its lifetime is global, so the
+frame allocation can be released through the allocator. Inline data uses Arrow pool buffers. Each pool buffer keeps a
 non-owning `arrow::MemoryPool*` for deallocation and calls `Free` with its address, allocated size, and alignment when
-destroyed. The EventLoop keeps the allocator object alive until all buffers that depend on it have been destroyed.
-For a non-global allocator, it retains one `std::shared_ptr<MessageBufferReleaser>` to keep the same `Allocator`
-object alive. `MessageBufferReleaser::Free` and `arrow::MemoryPool::Free` have the same signature, so
-`Allocator::Free` satisfies both interfaces.
+destroyed. `MessageBufferReleaser::Free` and `arrow::MemoryPool::Free` have the same signature, so `Allocator::Free`
+satisfies both interfaces.
 
 The pool reports whether its allocators have global lifetime:
 
-- For a global-lifetime allocator, the EventLoop does not need to retain a shared releaser solely for Arrow pool
-  buffers; the pool's lifetime guarantee keeps their non-owning pool pointers valid.
+- For a global-lifetime allocator, the EventLoop may omit a shared releaser for Arrow pool buffers; the pool's lifetime
+  guarantee keeps their non-owning pool pointers valid. The frame deleter still keeps a shared releaser to call `Free`.
 - Otherwise, the EventLoop retains a shared releaser until after the last Arrow pool buffer using that allocator is
-  destroyed.
+  destroyed. The frame deleter independently retains its shared releaser until frame storage is released.
 
 The conceptual C++ contracts are:
 
@@ -64,5 +65,5 @@ public:
 ```
 
 Allocation and Arrow memory-pool operations remain available through `arrow::MemoryPool`. An Arrow `RecordBatch` may
-retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. The EventLoop's ownership of
-message buffers only needs to keep a non-global allocator alive until its Arrow pool buffers are destroyed.
+retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. The frame deleter and the
+EventLoop's ownership of Arrow pool buffers keep the releaser alive for the cleanup operations each allocation needs.

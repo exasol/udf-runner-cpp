@@ -44,8 +44,9 @@ n/a
   extracted inbound message handling, and split the EventLoop design into overview, write-path, and read-path
   documents with readiness pseudocode, a C++ pseudocode sketch for `CallOutboundState::admit()`, explicit first-error
   storage, queued `CloseConnection` shutdown, write-path sections ordered as dispatch, selector, then call state, and
-  inbound Arrow pool buffers with collection-level allocator lifetime ownership, and documented allocator-pool
-  lifetime contracts at the EventLoop boundary.
+  inbound Arrow pool buffers with collection-level allocator lifetime ownership, allocator-backed frame storage
+  retained by `DecodedFrame` without copying and with a custom deleter that always holds its releaser, and documented
+  allocator-pool lifetime contracts at the EventLoop boundary.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind
