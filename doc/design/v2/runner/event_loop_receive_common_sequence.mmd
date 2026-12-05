@@ -1,55 +1,36 @@
 sequenceDiagram
-    participant K as Socket
     participant L as EventLoop
     participant M as InboundMessageReceiver
-    participant F as IncrementalReceiverFactory
-    participant R as IncrementalReceiver
-    participant D as WireMessageDecoder
-    participant P as AllocatorPool
     participant V as Inbound call validation
 
-    loop readable dispatches until WouldBlock
-        K-->>L: readable response bytes
+    loop receive messages until WouldBlock or terminal result
         L->>M: receive_next(socket)
-        opt no reader is active
-            M->>F: create reader with pool and decoder
-            F->>P: acquire allocator and lifetime policy
-            P-->>F: message allocator lease
-            F-->>M: per-message IncrementalReceiver
-        end
-        M->>R: receive_next(socket)
-        R->>K: read fixed-size length prefix incrementally
-        alt WouldBlock while reading prefix
-            K-->>R: EAGAIN or EWOULDBLOCK
-            R-->>M: WouldBlock and retain partial receive state
+        alt MessageReady(InboundMessage)
+            M-->>L: MessageReady(InboundMessage)
+            L->>V: validate stream ID and call ordering
+            alt invalid stream or message order
+                V-->>L: validation error
+                L->>L: store first error
+            else valid new OpenCall
+                V-->>L: validated OpenCall(stream_id)
+                Note over L,V: Continue with the opening-call sequence
+            else valid active-call message
+                V-->>L: validated message(stream_id)
+                Note over L,V: Continue with the active-call message sequence
+            else valid CloseCall
+                V-->>L: validated CloseCall(stream_id)
+                Note over L,V: Continue with the closing-call sequence
+            else valid CloseConnection
+                V-->>L: validated CloseConnection
+                L->>L: mark peer connection closed and publish message
+            end
+        else WouldBlock
             M-->>L: WouldBlock
-        else prefix complete
-            R->>R: validate frame length and allocate body through message allocator
-            R->>K: read frame body into allocator-backed storage
-            alt WouldBlock while reading frame body
-                K-->>R: EAGAIN or EWOULDBLOCK
-                R-->>M: WouldBlock and retain allocation and byte offset
-                M-->>L: WouldBlock
-            else frame body complete
-                R->>D: verify frame and derive private inline-buffer plan
-                Note over R,D: DecodedFrame retains allocator storage without copying
-                Note over R: Frame deleter always retains the releaser for cleanup
-                D-->>R: verified frame and plan
-            R->>K: read planned inline buffers incrementally
-            alt WouldBlock while reading inline buffers
-                K-->>R: EAGAIN or EWOULDBLOCK
-                R-->>M: WouldBlock and retain partial receive state
-                M-->>L: WouldBlock
-            else inline buffers complete
-                K-->>R: inline-buffer bytes complete
-                R->>D: construct typed message
-                D-->>R: InboundMessage
-                R-->>M: MessageReady(InboundMessage)
-                M-->>L: MessageReady(InboundMessage)
-                L->>V: validate stream ID and call ordering
-                V-->>L: validated OpenCall, active-call message, or CloseCall
-                Note over M,R: After WouldBlock retry this reader. After MessageReady the next iteration creates a new reader
-            end
-            end
+        else PeerClosed
+            M-->>L: PeerClosed
+            L->>L: handle peer EOF
+        else Failed
+            M-->>L: Failed(error)
+            L->>L: store first error
         end
     end

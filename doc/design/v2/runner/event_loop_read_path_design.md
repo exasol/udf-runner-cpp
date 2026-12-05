@@ -343,15 +343,23 @@ before all planned inline buffers arrive is `Failed`. It retries `EINTR`, return
 change call state. `InboundMessageReceiver` performs no socket I/O; `WireMessageDecoder` performs no socket I/O; the
 reader coordinates both operations for exactly one message.
 
+## IncrementalReceiver message sequence
+
+The [IncrementalReceiver message sequence](event_loop_incremental_receiver_sequence.mmd) details how one wire message is
+read, decoded, and returned. It shows partial progress and terminal outcomes for prefix, frame, and inline-buffer reads.
+
+![IncrementalReceiver reads one message](event_loop_incremental_receiver_sequence.svg)
+
 ## Inbound call sequences
 
-The [common inbound receive sequence](event_loop_receive_common_sequence.mmd) shows socket receive, frame assembly,
-decoding, and call-order validation once for all inbound call messages.
+The [common inbound handoff sequence](event_loop_receive_common_sequence.mmd) starts when the
+`InboundMessageReceiver` returns a result. It shows shared stream and call-order validation before the message enters
+one of the call-specific flows.
 
-![Common inbound receive and validation path](event_loop_receive_common_sequence.svg)
+![Common inbound validation handoff](event_loop_receive_common_sequence.svg)
 
-The following sequences start from that validation handoff and show opening-call registration, credit for an active
-call, and call retirement. Each sequence links to its Mermaid source:
+The following sequences start after successful validation and show opening-call registration, credit for an active
+call, and call retirement:
 
 **Receive an opening call** ([Mermaid source](event_loop_receive_open_call_sequence.mmd)) registers the call before
 applying any credit carried by the opening message.
