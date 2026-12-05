@@ -60,10 +60,6 @@ void EventLoop::process_inbound_message(InboundMessage message) {
 
 ## Inbound receive components
 
-![EventLoop receiving components](event_loop_receiving_components.svg)
-
-[Mermaid source](event_loop_receiving_components.mmd)
-
 ### Component responsibilities and interfaces
 
 `InboundMessageReceiver` owns the factory and at most one active per-message reader. The socket remains owned by

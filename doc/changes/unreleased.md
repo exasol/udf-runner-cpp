@@ -46,9 +46,11 @@ n/a
   storage, queued `CloseConnection` shutdown, write-path sections ordered as dispatch, selector, then call state, and
   inbound Arrow pool buffers with collection-level allocator lifetime ownership, allocator-backed frame storage
   retained by `DecodedFrame` without copying and with a custom deleter that always holds its releaser, and documented
-  allocator-pool lifetime contracts at the EventLoop boundary, split the IncrementalReceiver success path from the
-  common inbound lifecycle sequence, which shows factory creation, `WouldBlock` retention, and terminal-result handling,
-  and collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences.
+  allocator-pool lifetime contracts at the EventLoop boundary. Split the IncrementalReceiver success path from the
+  common inbound lifecycle sequence, which shows factory creation, `WouldBlock` retention, and terminal-result handling;
+  collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
+  placed Socket to the right of IncrementalReceiver in the message-read sequence; and removed the receiving-components
+  diagram.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind
