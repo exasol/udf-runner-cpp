@@ -6,6 +6,8 @@ sequenceDiagram
     participant R as IncrementalReceiver
     participant V as Inbound call validation
 
+    Note over L,R: Factory, reader, decoder, and validation exceptions unwind to the EventLoop inbound boundary
+
     loop receive messages until WouldBlock or terminal result
         L->>M: receive_next(socket)
         opt no reader is active for the next message
@@ -25,8 +27,8 @@ sequenceDiagram
             M-->>L: MessageReady(InboundMessage)
             L->>V: validate stream ID and call ordering
             alt invalid stream or message order
-                V-->>L: validation error
-                L->>L: store first error
+                V-->>L: throw ProtocolError
+                L->>L: convert exception to ErrorInfo and store first error
             else valid inbound call message
                 V-->>L: validated inbound call message
                 Note over L,V: Message-specific effects are shown in the following call sequences
@@ -39,10 +41,10 @@ sequenceDiagram
             M->>M: drop reader
             M-->>L: PeerClosed
             L->>L: handle peer EOF
-        else Failed
-            R-->>M: Failed(error)
-            M->>M: drop reader
-            M-->>L: Failed(error)
-            L->>L: store first error
+        else receive, decode, or allocation throws
+            R-->>M: propagate exception
+            M->>M: drop reader and partial buffers
+            M-->>L: propagate exception
+            L->>L: convert exception to ErrorInfo and store first error
         end
     end

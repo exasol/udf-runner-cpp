@@ -4,49 +4,65 @@ This document describes socket reception, frame decoding, inline-buffer ownershi
 EventLoop state and readiness orchestration are described in the [design overview](event_loop_design_overview.md). The
 low-level protocol and data-stream rules linked there remain authoritative for wire behavior.
 
+Inbound components throw exceptions for failures. `ProtocolError` identifies malformed or invalid peer messages;
+socket failures use `std::system_error`. The EventLoop converts these and other exceptions to its terminal
+`ErrorInfo` once, at the inbound dispatch boundary. `ErrorInfo` remains in public operation results and the
+background-thread result that crosses the thread boundary; those contracts do not change:
+
+```cpp
+class ProtocolError final : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+```
+
 ## EventLoop inbound dispatch
 
 The overview calls these helpers when the socket is readable or hung up. Inbound messages are processed one at a time
 before the event loop asks the receiver for another:
 
 `receive_inbound_until_block_or_terminal()` handles one message at a time so call registration, credit updates, and
-retirement happen before the next received message is processed:
+retirement happen before the next received message is processed. Receive, decode, allocation, and validation failures
+throw. The EventLoop is the boundary that converts them to `ErrorInfo` and stores the first terminal error:
 
 ```cpp
 void EventLoop::receive_inbound_until_block_or_terminal() {
     bool read_complete = false;
-    while (!read_complete && !has_terminal_error()) {
-        auto result = inbound_receiver_.receive_next(socket_);
-        switch (result.status) {
-            case InboundReceiveResult::Status::MessageReady:
-                process_inbound_message(std::move(*result.message));
-                break; // Process this message before requesting the next one.
-            case InboundReceiveResult::Status::WouldBlock:
-                read_complete = true;
-                break;
-            case InboundReceiveResult::Status::PeerClosed:
-                handle_peer_eof();
-                read_complete = true;
-                break;
-            case InboundReceiveResult::Status::Failed:
-                store_first_error(*result.error);
-                read_complete = true;
-                break;
+    try {
+        while (!read_complete && !has_terminal_error()) {
+            auto result = inbound_receiver_.receive_next(socket_);
+            switch (result.status) {
+                case InboundReceiveResult::Status::MessageReady:
+                    process_inbound_message(std::move(*result.message));
+                    break; // Process this message before requesting the next one.
+                case InboundReceiveResult::Status::WouldBlock:
+                    read_complete = true;
+                    break;
+                case InboundReceiveResult::Status::PeerClosed:
+                    handle_peer_eof();
+                    read_complete = true;
+                    break;
+            }
         }
+    } catch (const ProtocolError& error) {
+        store_first_error({"PROTOCOL_ERROR", error.what()});
+    } catch (const std::system_error& error) {
+        store_first_error({"IO_ERROR", error.what()});
+    } catch (const std::exception& error) {
+        store_first_error({"INTERNAL_ERROR", error.what()});
+    } catch (...) {
+        store_first_error({"INTERNAL_ERROR", "unknown inbound failure"});
     }
 }
 ```
 
 `process_inbound_message()` owns the per-message validation and state changes. It registers a new opening call before
-applying that message's peer credit, retires a closing call before publishing it, and stores the first terminal error
-when validation fails:
+applying that message's peer credit and retires a closing call before publishing it. Validation throws `ProtocolError`,
+which is converted by the enclosing inbound boundary:
 
 ```cpp
 void EventLoop::process_inbound_message(InboundMessage message) {
-    if (!validate_stream_and_call_order(message)) {
-        store_first_error(validation_error());
-        return;
-    }
+    validate_stream_and_call_order(message); // Throws ProtocolError on invalid stream or message order.
     if (message.is_new_open_call()) selector_.register_call(message.stream_id());
     std::optional<std::uint32_t> allowance;
     if (!message.is_close_call()) {
@@ -104,27 +120,18 @@ private:
 };
 
 struct InboundReceiveResult {
-    enum class Status { MessageReady, WouldBlock, PeerClosed, Failed };
+    enum class Status { MessageReady, WouldBlock, PeerClosed };
     Status status;
     std::optional<InboundMessage> message; // Set only for MessageReady.
-    std::optional<ErrorInfo> error;        // Set only for Failed.
-};
-
-struct FrameDecodeResult {
-    std::optional<DecodedFramePlan> plan; // Empty if frame verification or metadata validation failed.
-    std::optional<ErrorInfo> error;
-};
-
-struct MessageDecodeResult {
-    std::optional<InboundMessage> message; // Empty if typed message construction failed.
-    std::optional<ErrorInfo> error;
 };
 
 class WireMessageDecoder final {
 public:
-    [[nodiscard]] FrameDecodeResult decode_frame(
+    // Throws ProtocolError when verification or metadata validation fails.
+    [[nodiscard]] DecodedFramePlan decode_frame(
         std::shared_ptr<const std::uint8_t> bytes, std::size_t size) const;
-    [[nodiscard]] MessageDecodeResult make_message(
+    // Throws ProtocolError when typed message construction fails.
+    [[nodiscard]] InboundMessage make_message(
         std::shared_ptr<const protocol::DecodedFrame> frame, ReceivedInlineBuffers buffers) const;
 };
 
@@ -214,11 +221,16 @@ InboundReceiveResult InboundMessageReceiver::receive_next(socket::Socket& socket
         current_message_receiver_ = receiver_factory_(allocator_pool_, decoder_);
     }
 
-    auto result = current_message_receiver_->receive_next(socket);
-    if (result.status != InboundReceiveResult::Status::WouldBlock) {
-        current_message_receiver_.reset();
+    try {
+        auto result = current_message_receiver_->receive_next(socket);
+        if (result.status != InboundReceiveResult::Status::WouldBlock) {
+            current_message_receiver_.reset();
+        }
+        return result;
+    } catch (...) {
+        current_message_receiver_.reset(); // Release partial frame and inline buffers, then preserve the exception.
+        throw;
     }
-    return result;
 }
 ```
 
@@ -228,19 +240,17 @@ progress; `IncrementalInlineBufferReader` owns the decoded inline-buffer plan, A
 progress:
 
 ```cpp
-enum class IncrementalReadStatus { Complete, WouldBlock, Failed };
+enum class IncrementalReadStatus { Complete, WouldBlock };
 
 struct FrameReadResult {
     IncrementalReadStatus status;
     std::shared_ptr<const std::uint8_t> bytes; // Set only for Complete.
     std::size_t size{};
-    std::optional<ErrorInfo> error;            // Set only for Failed.
 };
 
 struct InlineBufferReadResult {
     IncrementalReadStatus status;
     std::optional<ReceivedInlineBuffers> buffers; // Set only for Complete.
-    std::optional<ErrorInfo> error;                // Set only for Failed.
 };
 
 class IncrementalFrameReader final {
@@ -270,18 +280,12 @@ private:
     std::unique_ptr<ReceivedInlineBuffers> pending_inline_buffers_;
 };
 
-template <typename Reader>
-struct ReaderCreationResult {
-    std::unique_ptr<Reader> reader;
-    std::optional<ErrorInfo> error;
-};
-
 class IncrementalBufferReadersFactory final {
 public:
     explicit IncrementalBufferReadersFactory(MessageAllocatorLease allocator);
-    [[nodiscard]] ReaderCreationResult<IncrementalFrameReader> create_frame_reader(std::size_t frame_size);
-    [[nodiscard]] ReaderCreationResult<IncrementalInlineBufferReader> create_inline_buffer_reader(
-        InlineBufferPlan plan);
+    // Allocation failures throw; returned readers are fully initialized.
+    [[nodiscard]] std::unique_ptr<IncrementalFrameReader> create_frame_reader(std::size_t frame_size);
+    [[nodiscard]] std::unique_ptr<IncrementalInlineBufferReader> create_inline_buffer_reader(InlineBufferPlan plan);
 
 private:
     MessageAllocatorLease allocator_;
@@ -315,15 +319,16 @@ with the original size and alignment. When the read completes, the reader transf
 storage without copying. The span overload remains available for callers that need copy semantics.
 
 ```cpp
-ReaderCreationResult<IncrementalFrameReader> IncrementalBufferReadersFactory::create_frame_reader(std::size_t size) {
+std::unique_ptr<IncrementalFrameReader>
+IncrementalBufferReadersFactory::create_frame_reader(std::size_t size) {
     constexpr auto alignment = alignof(std::max_align_t);
     auto* bytes = static_cast<std::uint8_t*>(allocator_.allocator->Allocate(
         static_cast<std::int64_t>(size), alignment));
-    if (!bytes) return {nullptr, allocation_error()};
+    if (!bytes) throw std::bad_alloc();
     auto frame_bytes = std::shared_ptr<std::uint8_t>(
         bytes, FrameBufferDeleter{allocator_.allocator, static_cast<std::int64_t>(size), alignment});
     auto reader = std::make_unique<IncrementalFrameReader>(allocator_, std::move(frame_bytes), size);
-    return {std::move(reader), std::nullopt};
+    return reader;
 }
 ```
 
@@ -341,7 +346,7 @@ IncrementalReceiver::IncrementalReceiver(MessageAllocatorLease allocator, WireMe
     : decoder_(decoder),
       reader_factory_(std::move(allocator)) {}
 
-ReaderCreationResult<IncrementalInlineBufferReader>
+std::unique_ptr<IncrementalInlineBufferReader>
 IncrementalBufferReadersFactory::create_inline_buffer_reader(InlineBufferPlan plan) {
     std::shared_ptr<MessageBufferReleaser> allocator_lifetime;
     if (!plan.sizes.empty() && !allocator_.allocator_has_global_lifetime) {
@@ -351,12 +356,12 @@ IncrementalBufferReadersFactory::create_inline_buffer_reader(InlineBufferPlan pl
         std::make_unique<ReceivedInlineBuffers>(std::move(allocator_lifetime));
     for (const auto size : plan.sizes) {
         auto buffer = allocate_arrow_buffer(allocator_, size);
-        if (!buffer) return {nullptr, buffer.error()};
+        if (!buffer) throw std::runtime_error(buffer.error().message());
         buffers->push_back(std::move(buffer.value()));
     }
     auto reader = std::make_unique<IncrementalInlineBufferReader>(
         allocator_, std::move(plan), std::move(buffers));
-    return {std::move(reader), std::nullopt};
+    return reader;
 }
 ```
 
@@ -370,30 +375,21 @@ InboundReceiveResult IncrementalReceiver::receive_next(socket::Socket& socket) {
         if (stage_ == Stage::LengthPrefix) {
             if (auto result = read_length_prefix(socket)) return *result;
             const auto frame_size = parse_frame_length(length_prefix_);
-            auto created = reader_factory_.create_frame_reader(frame_size);
-            if (!created.reader) return failed(std::move(*created.error));
-            frame_reader_ = std::move(created.reader);
+            frame_reader_ = reader_factory_.create_frame_reader(frame_size);
             stage_ = Stage::Frame;
         } else if (stage_ == Stage::Frame) {
             auto frame = frame_reader_->read_next(socket);
             if (frame.status == IncrementalReadStatus::WouldBlock) return would_block();
-            if (frame.status == IncrementalReadStatus::Failed) return failed(std::move(*frame.error));
             auto decoded = decoder_.decode_frame(std::move(frame.bytes), frame.size);
-            if (!decoded.plan) return failed(std::move(decoded.error));
-            decoded_frame_ = std::move(decoded.plan->frame);
-            auto created = reader_factory_.create_inline_buffer_reader(
-                std::move(decoded.plan->inline_buffers));
-            if (!created.reader) return failed(std::move(*created.error));
-            inline_buffer_reader_ = std::move(created.reader);
+            decoded_frame_ = std::move(decoded.frame);
+            inline_buffer_reader_ = reader_factory_.create_inline_buffer_reader(
+                std::move(decoded.inline_buffers));
             stage_ = Stage::InlineBuffers;
         } else {
             auto buffers = inline_buffer_reader_->read_next(socket);
             if (buffers.status == IncrementalReadStatus::WouldBlock) return would_block();
-            if (buffers.status == IncrementalReadStatus::Failed) return failed(std::move(*buffers.error));
-            auto decoded = decoder_.make_message(std::move(decoded_frame_),
-                                                 std::move(*buffers.buffers));
-            if (!decoded.message) return failed(std::move(decoded.error));
-            return message_ready(std::move(*decoded.message));
+            auto message = decoder_.make_message(std::move(decoded_frame_), std::move(*buffers.buffers));
+            return message_ready(std::move(message));
         }
     }
 }
@@ -402,7 +398,7 @@ InboundReceiveResult IncrementalReceiver::receive_next(socket::Socket& socket) {
 `IncrementalReceiver` creates the frame reader only after validating the prefix length, then creates the inline-buffer
 reader only after decoding the frame plan. Each reader is fully initialized by the factory and exposes no `begin()`
 method. The frame and inline-buffer readers return `WouldBlock` while retaining their progress. EOF in either helper is
-`Failed`; only the prefix reader can return `PeerClosed`, and only when EOF occurs before any prefix byte.
+a `ProtocolError`; only the prefix reader can return `PeerClosed`, and only when EOF occurs before any prefix byte.
 `decode_frame()` validates the FlatBuffer structure, supported buffer transport, buffer count and lengths, and total
 message size before the inline-buffer reader allocates. An empty plan makes its `read_next()` complete immediately with
 an empty `ReceivedInlineBuffers`, then proceeds to message construction.
@@ -418,10 +414,11 @@ are released by their owners.
 [allocator-pool lifetime policy](allocator_pool_design.md#allocator-interfaces-and-buffer-release).
 
 The per-message reader reports `PeerClosed` only when EOF occurs before any prefix byte. EOF mid-prefix, mid-frame, or
-before all planned inline buffers arrive is `Failed`. It retries `EINTR`, returns `WouldBlock` for `EAGAIN` or
-`EWOULDBLOCK`, and returns `MessageReady` only after `make_message()` succeeds. It does not validate call ordering or
-change call state. `InboundMessageReceiver` performs no socket I/O; `WireMessageDecoder` performs no socket I/O; the
-reader coordinates both operations for exactly one message.
+before all planned inline buffers arrive throws `ProtocolError`. Socket operations retry `EINTR`, return `WouldBlock`
+for `EAGAIN` or `EWOULDBLOCK`, and throw `std::system_error` for other I/O failures. The reader returns `MessageReady`
+only after `make_message()` succeeds. It does not validate call ordering or change call state.
+`InboundMessageReceiver` performs no socket I/O; `WireMessageDecoder` performs no socket I/O; the reader coordinates
+both operations for exactly one message.
 
 ## IncrementalReceiver message sequence
 
