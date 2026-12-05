@@ -47,7 +47,8 @@ n/a
   inbound Arrow pool buffers with collection-level allocator lifetime ownership, allocator-backed frame storage
   retained by `DecodedFrame` without copying and with a custom deleter that always holds its releaser, and documented
   allocator-pool lifetime contracts at the EventLoop boundary, split the IncrementalReceiver success path from the
-  common inbound lifecycle sequence, which shows factory creation, `WouldBlock` retention, and terminal-result handling.
+  common inbound lifecycle sequence, which shows factory creation, `WouldBlock` retention, and terminal-result handling,
+  and collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind

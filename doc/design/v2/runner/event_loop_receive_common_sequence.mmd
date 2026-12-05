@@ -27,15 +27,9 @@ sequenceDiagram
             alt invalid stream or message order
                 V-->>L: validation error
                 L->>L: store first error
-            else valid new OpenCall
-                V-->>L: validated OpenCall(stream_id)
-                Note over L,V: Continue with the opening-call sequence
-            else valid active-call message
-                V-->>L: validated message(stream_id)
-                Note over L,V: Continue with the active-call message sequence
-            else valid CloseCall
-                V-->>L: validated CloseCall(stream_id)
-                Note over L,V: Continue with the closing-call sequence
+            else valid inbound call message
+                V-->>L: validated inbound call message
+                Note over L,V: Message-specific effects are shown in the following call sequences
             else valid CloseConnection
                 V-->>L: validated CloseConnection
                 L->>L: mark peer connection closed and publish message
