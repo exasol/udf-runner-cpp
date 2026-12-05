@@ -53,6 +53,8 @@ n/a
   `IncrementalInlineBufferReader`;
   moved length-prefix accumulation, validation, and frame allocation from `IncrementalReceiver` into
   `IncrementalFrameReader`;
+  split the IncrementalReceiver sequence into reader handoff, frame-reader, and inline-buffer-reader diagrams, and
+  documented vectorized inline-buffer reads;
   collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
   placed Socket after both incremental readers in the message-read sequence; and removed the receiving-components
   diagram. Extracted prefix accumulation, frame allocation and read progress, and frame decoding into

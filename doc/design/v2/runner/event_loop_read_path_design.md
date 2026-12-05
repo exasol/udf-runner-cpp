@@ -449,8 +449,8 @@ released by their owners.
 
 The frame reader reports `PeerClosed` only when EOF occurs before any prefix byte, and `IncrementalReceiver` forwards
 that result. EOF mid-prefix, mid-frame, or before all planned inline buffers arrive throws `ProtocolError`. Socket
-operations retry `EINTR`, return `WouldBlock`
-for `EAGAIN` or `EWOULDBLOCK`, and throw `std::system_error` for other I/O failures. The inline-buffer reader returns
+operations retry `EINTR` and throw `std::system_error` for `EAGAIN` or `EWOULDBLOCK`; the readers translate those
+would-block errors to `WouldBlock` while retaining progress. Other I/O failures remain exceptions. The inline-buffer reader returns
 `Complete` with an `InboundMessage` only after `make_message()` succeeds. The readers do not validate call ordering or
 change call state.
 `InboundMessageReceiver` performs no socket I/O; `WireMessageDecoder` performs no socket I/O; each reader coordinates
@@ -458,12 +458,25 @@ one socket-read phase with its corresponding decode phase.
 
 ## IncrementalReceiver message sequence
 
-The [IncrementalReceiver message sequence](event_loop_incremental_receiver_sequence.mmd) details the successful read
-and decode path for one wire message. The frame reader decodes the frame and the inline-buffer reader constructs the
-typed message. The sequence starts with an active reader; reader creation, `WouldBlock` retention, and terminal results
-are shown in the common inbound sequence.
+The [IncrementalReceiver message sequence](event_loop_incremental_receiver_sequence.mmd) shows the orchestration for
+one message: creating each reader through the factory and calling it. Reader-internal socket, allocation, and decode
+steps are shown in the separate detail sequences below.
 
 ![IncrementalReceiver reads one message](event_loop_incremental_receiver_sequence.svg)
+
+### IncrementalFrameReader sequence
+
+The [frame-reader sequence](event_loop_incremental_frame_reader_sequence.mmd) shows prefix and body progress,
+allocation after prefix validation, frame decoding, and the reader's `WouldBlock` and EOF outcomes.
+
+![IncrementalFrameReader reads and decodes one frame](event_loop_incremental_frame_reader_sequence.svg)
+
+### IncrementalInlineBufferReader sequence
+
+The [inline-buffer-reader sequence](event_loop_incremental_inline_buffer_reader_sequence.mmd) shows vectorized reads
+over the remaining buffer spans, progress updates after partial reads, and typed message construction.
+
+![IncrementalInlineBufferReader reads buffers and constructs a message](event_loop_incremental_inline_buffer_reader_sequence.svg)
 
 ## Inbound call sequences
 

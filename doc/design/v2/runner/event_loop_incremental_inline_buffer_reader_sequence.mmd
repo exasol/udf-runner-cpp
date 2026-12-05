@@ -1,0 +1,22 @@
+sequenceDiagram
+    participant R as IncrementalReceiver
+    participant B as IncrementalInlineBufferReader
+    participant K as Socket
+    participant D as WireMessageDecoder
+
+    Note over R,B: Reader starts with a decoded frame plan and buffers prepared by the factory
+    R->>B: read_next(socket)
+    alt empty inline-buffer plan
+        B->>D: make_message(decoded frame, empty buffers)
+        D-->>B: InboundMessage
+    else inline buffers remain
+        loop read until all buffers complete or socket blocks
+            B->>K: read_some(vector of remaining buffer spans, at most IOV_MAX)
+            K-->>B: bytes read
+            B->>B: distribute byte count across spans and update buffer index/offset
+        end
+        Note over B,K: Socket throws for EAGAIN/EWOULDBLOCK and reader maps it to WouldBlock with offsets retained. EOF before all buffers arrive throws ProtocolError
+        B->>D: make_message(decoded frame, completed buffers)
+        D-->>B: InboundMessage
+    end
+    B-->>R: Complete(InboundMessage)

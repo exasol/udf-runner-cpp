@@ -1,0 +1,29 @@
+sequenceDiagram
+    participant R as IncrementalReceiver
+    participant F as IncrementalFrameReader
+    participant K as Socket
+    participant A as Message Allocator
+    participant D as WireMessageDecoder
+
+    Note over R,F: Frame reader is factory-created with allocator lease and decoder reference
+    R->>F: read_next(socket)
+    loop read prefix until complete or blocked
+        F->>K: read_some(remaining prefix bytes)
+        K-->>F: bytes read
+        F->>F: advance prefix offset
+    end
+    Note over F,K: Socket throws for EAGAIN/EWOULDBLOCK and reader maps it to WouldBlock with prefix progress retained. EOF before any prefix byte returns PeerClosed and EOF mid-prefix throws ProtocolError
+    F->>F: validate positive frame size within protocol limit
+    F->>A: Allocate exact frame body size
+    A-->>F: allocator-backed frame storage
+    Note over F,A: Frame deleter retains the releaser and frees with the original size and alignment
+    loop read frame body until complete or blocked
+        F->>K: read_some(remaining frame bytes)
+        K-->>F: bytes read
+        F->>F: advance frame offset
+    end
+    Note over F,K: Reader maps EAGAIN/EWOULDBLOCK to WouldBlock with frame storage and offset retained. EOF before body completion throws ProtocolError
+    F->>D: decode_frame(completed frame storage)
+    Note over F,D: DecodedFrame retains the allocator-backed bytes without copying
+    D-->>F: DecodedFramePlan
+    F-->>R: Complete(DecodedFramePlan)

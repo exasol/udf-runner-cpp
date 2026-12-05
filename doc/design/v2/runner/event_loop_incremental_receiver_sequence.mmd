@@ -4,46 +4,29 @@ sequenceDiagram
     participant H as IncrementalBufferReadersFactory
     participant F as IncrementalFrameReader
     participant B as IncrementalInlineBufferReader
-    participant K as Socket
-    participant A as Message Allocator
-    participant D as WireMessageDecoder
 
-    Note over R,H: Factory holds the allocator lease and decoder, creating the frame reader at message start and the inline reader when its plan is ready
+    Note over R,H: IncrementalReceiver delegates each read phase to the factory-created reader
+    Note over M,R: InboundMessageReceiver retains the same IncrementalReceiver across WouldBlock
     M->>R: receive_next(socket)
     R->>H: create_frame_reader()
-    H->>F: construct reader with lease and decoder
-    F-->>H: initialized frame reader
     H-->>R: IncrementalFrameReader
     R->>F: read_next(socket)
-    F->>K: read fixed-size length prefix
-    K-->>F: prefix bytes
-    F->>F: validate frame length
-    F->>A: Allocate exact frame body size
-    A-->>F: frame storage
-    F->>K: read frame body into allocator-backed storage
-    K-->>F: frame bytes
-    F->>D: decode_frame(completed frame storage)
-    Note over F,D: DecodedFrame retains the allocator-backed bytes without copying
-    Note over F,A: Frame deleter retains a shared releaser and frees with the original size and alignment
-    D-->>F: DecodedFramePlan
-    F-->>R: completed DecodedFramePlan
-    R->>H: create_inline_buffer_reader(decoded plan)
-    alt inline buffers are planned
-        H->>A: Allocate Arrow buffers from the message allocator
-        Note over H,A: Buffer owner retains a releaser when the allocator lifetime is not global
-        A-->>H: Arrow buffers
-    else plan is empty
-        H->>H: create empty ReceivedInlineBuffers
+    alt WouldBlock
+        F-->>R: WouldBlock
+        R-->>M: WouldBlock
+    else PeerClosed
+        F-->>R: PeerClosed
+        R-->>M: PeerClosed
+    else frame complete
+        F-->>R: DecodedFramePlan
+        R->>H: create_inline_buffer_reader(plan)
+        H-->>R: IncrementalInlineBufferReader
+        R->>B: read_next(socket)
+        alt WouldBlock
+            B-->>R: WouldBlock
+            R-->>M: WouldBlock
+        else message complete
+            B-->>R: InboundMessage
+            R-->>M: MessageReady(InboundMessage)
+        end
     end
-    H->>B: construct reader with lease, decoder, decoded plan, and buffers
-    B-->>H: initialized inline-buffer reader
-    H-->>R: IncrementalInlineBufferReader
-    R->>B: read_next(socket)
-    opt inline buffers are planned
-        B->>K: read inline buffers
-        K-->>B: inline-buffer bytes
-    end
-    B->>D: make_message(decoded frame, completed buffers)
-    D-->>B: InboundMessage
-    B-->>R: completed InboundMessage
-    R-->>M: MessageReady(InboundMessage)
