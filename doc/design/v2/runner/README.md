@@ -35,6 +35,8 @@ Arrow C Data Interface.
   and transmission.
 - [event_loop_read_path_design.md](event_loop_read_path_design.md) specifies inbound reception, decoding, buffer
   ownership, and call handling.
+- [event_loop_incremental_receiver_design.md](event_loop_incremental_receiver_design.md) specifies the per-message
+  receiver, its frame and inline-buffer readers, and their allocation and decode ownership.
 - [allocator_pool_design.md](allocator_pool_design.md) defines the per-Context allocator pool, allocator interfaces,
   and message-buffer release ownership used by the event loop.
 - [thread_factory_design.md](thread_factory_design.md) defines the internal thread abstraction used for background

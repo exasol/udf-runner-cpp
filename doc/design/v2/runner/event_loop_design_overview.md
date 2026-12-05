@@ -40,15 +40,15 @@ and decoding; the outbound encoder converts selected messages without doing sock
 | `WireMessageEncoder` | Encodes a selected `ControlMessage`, `CallMessage`, or `RecordBatchSlice` into one complete wire transmission | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
 | `ActiveTransmission` | Continues a partially written wire transmission | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
 | `InboundMessageReceiver` | Creates and retires one reader per message, preserving it while the socket would block | Allocator pool reference, `WireMessageDecoder`, factory, and active reader |
-| `IncrementalReceiver` | Orchestrates frame-reader and inline-buffer-reader progress for one message | Stage, helper factory, and active readers |
+| `IncrementalReceiver` | Orchestrates frame-reader and inline-buffer-reader progress for one message ([details](event_loop_incremental_receiver_design.md)) | Stage, helper factory, and active readers |
 | `IncrementalBufferReadersFactory` | Creates a frame reader at message start and an inline-buffer reader when its decoded plan is known | Per-message allocator lease and borrowed decoder reference |
 | `IncrementalFrameReader` | Incrementally reads and validates the length prefix, allocates and reads one frame body, then decodes it into an inline-buffer plan | Message allocator lease, decoder reference, prefix and frame progress, and allocator-backed frame storage |
 | `IncrementalInlineBufferReader` | Allocates and incrementally reads planned inline buffers, then constructs the typed inbound message | Message allocator lease, decoder reference, decoded frame plan, partial Arrow buffers, and buffer-read progress |
 | `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and creates typed inbound messages | No socket state; called by the frame and inline-buffer readers |
 
-See the [write path design](event_loop_write_path_design.md) and
-[read path design](event_loop_read_path_design.md) for path-specific component behavior and pseudocode. The matching
-Mermaid sources and SVGs remain alongside those documents.
+See the [write path design](event_loop_write_path_design.md), [read path design](event_loop_read_path_design.md), and
+[IncrementalReceiver design](event_loop_incremental_receiver_design.md) for path-specific component behavior and
+pseudocode. The matching Mermaid sources and SVGs remain alongside those documents.
 
 ## State and thread access
 
