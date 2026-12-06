@@ -3,7 +3,7 @@
 ## Scope and dependency assumptions
 
 This design addresses [#160](https://github.com/exasol/udf-runner-cpp/issues/160). It describes the intended
-implementation beneath the [background-thread contract](background_thread_design.md). The scheduler owns readiness
+implementation beneath the [background-thread contract](../background_thread_design.md). The scheduler owns readiness
 waits; `EventLoop` owns transport progress. The existing implementation and the two dependency PRs do not yet provide
 all of the interfaces sketched here.
 
@@ -23,8 +23,8 @@ The design uses these integration assumptions:
   its current `MemoryPoolOwner` sketch is not the final ownership shape used here. Conversions remain free functions
   in the Arrow bridge, and the core API exposes no Arrow C++ symbols.
 
-The [low-level protocol](../protocol/low_level/protocol.md) and
-[data-stream rules](../protocol/low_level/data_stream.md) remain authoritative for wire behavior. Frame-size limits,
+The [low-level protocol](../../protocol/low_level/protocol.md) and
+[data-stream rules](../../protocol/low_level/data_stream.md) remain authoritative for wire behavior. Frame-size limits,
 first-batch credit exceptions, schema order, and close semantics come from those documents. Scheduling and lifetime
 choices below are runner implementation policy.
 
@@ -67,7 +67,7 @@ Per-call outbound transport state is owned by the sender; its implementation and
 [outbound selector design](event_loop_outbound_selector_design.md#calloutboundstate). EventLoop holds no worker `Call`
 object and accesses outbound state only through `OutboundMessageSender`. It also owns inbound schema state.
 Context retains the authoritative worker-facing registry and stream validation described in
-[stream management](stream_management.md). Transport state
+[stream management](../stream_management.md). Transport state
 is created for a locally accepted opening message or a validated peer opening message and is retired on close. Late
 frames are still fully consumed to preserve framing, but do not recreate retired transport state or replenish its
 credit.

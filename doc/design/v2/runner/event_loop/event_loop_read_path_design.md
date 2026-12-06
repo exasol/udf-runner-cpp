@@ -150,30 +150,30 @@ InboundReceiveResult InboundMessageReceiver::receive_next(socket::Socket& socket
 
 ## Inbound call sequences
 
-The [common inbound lifecycle and handoff sequence](event_loop_receive_common_sequence.mmd) shows the
+The [common inbound lifecycle and handoff sequence](diagrams/event_loop_receive_common_sequence.mmd) shows the
 `InboundMessageReceiver` creating a reader through its factory when a message starts, retaining the reader across
 `WouldBlock`, and dropping it after completion or a terminal result. It also shows shared stream and call-order
 validation before a message enters one of the call-specific flows.
 
-![Common inbound lifecycle and validation handoff](event_loop_receive_common_sequence.svg)
+![Common inbound lifecycle and validation handoff](diagrams/event_loop_receive_common_sequence.svg)
 
 The following sequences start after successful validation and show opening-call registration, credit for an active
 call, and call retirement:
 
-**Receive an opening call** ([Mermaid source](event_loop_receive_open_call_sequence.mmd)) registers the call before
+**Receive an opening call** ([Mermaid source](diagrams/event_loop_receive_open_call_sequence.mmd)) registers the call before
 applying any credit carried by the opening message.
 
-![Receive an opening call](event_loop_receive_open_call_sequence.svg)
+![Receive an opening call](diagrams/event_loop_receive_open_call_sequence.svg)
 
-**Receive a message for an active call** ([Mermaid source](event_loop_receive_call_message_sequence.mmd)) applies
+**Receive a message for an active call** ([Mermaid source](diagrams/event_loop_receive_call_message_sequence.mmd)) applies
 verified peer credit before publishing the message to Context.
 
-![Receive a message for an active call](event_loop_receive_call_message_sequence.svg)
+![Receive a message for an active call](diagrams/event_loop_receive_call_message_sequence.svg)
 
-**Receive a closing call** ([Mermaid source](event_loop_receive_close_call_sequence.mmd)) retires the call before
+**Receive a closing call** ([Mermaid source](diagrams/event_loop_receive_close_call_sequence.mmd)) retires the call before
 publishing its close message and ignores later credit for that retired ID.
 
-![Receive a closing call](event_loop_receive_close_call_sequence.svg)
+![Receive a closing call](diagrams/event_loop_receive_close_call_sequence.svg)
 
 ## Closing a peer call
 

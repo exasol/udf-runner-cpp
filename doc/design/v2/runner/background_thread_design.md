@@ -73,7 +73,7 @@ timer wakeup to the loop. A timer wakeup has no readiness events and lets the lo
 deadlines. The scheduler owns waiting and registration refresh, while the loop owns socket and queue behavior.
 
 Socket framing, receive and send ordering, and transport failure handling are specified in the
-[EventLoop design overview](event_loop_design_overview.md). The scheduler passes readiness events or timer
+[EventLoop design overview](event_loop/event_loop_design_overview.md). The scheduler passes readiness events or timer
 wakeups to the loop and refreshes its registrations from the loop's descriptor snapshot.
 
 ## Dedicated-thread lifecycle
@@ -97,7 +97,7 @@ entry distinguishes a terminal result from a protocol message, so no synthetic p
 The Context owns protocol shutdown policy. It stops accepting new worker messages, queues the required
 `CloseConnection` message, and calls `request_shutdown(deadline)` with its absolute steady-clock deadline. The event
 loop selects accepted messages according to the
-[event-loop policy](event_loop_outbound_selector_design.md#closeconnection-barrier), completes the close
+[event-loop policy](event_loop/event_loop_outbound_selector_design.md#closeconnection-barrier), completes the close
 exchange when possible, and exits when the peer reply arrives or the deadline expires. On deadline expiry it stops
 socket work and releases messages still owned by the
 transport. `BackgroundThreadImpl` joins its thread before releasing the event loop, socket, or queue endpoints. A

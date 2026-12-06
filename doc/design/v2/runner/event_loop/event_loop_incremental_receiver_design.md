@@ -4,10 +4,10 @@ This document specifies how `IncrementalReceiver` reads and decodes one inbound 
 orchestration and delegates frame and inline-buffer progress to factory-created readers. `InboundMessageReceiver`
 owns the per-message lifecycle; EventLoop owns the socket and converts exceptions to `ErrorInfo` at the inbound
 dispatch boundary. See the [read path design](event_loop_read_path_design.md) for dispatch, reader lifecycle, and
-inbound call handling. The [allocator-pool design](allocator_pool_design.md#allocator-interfaces-and-buffer-release)
+inbound call handling. The [allocator-pool design](../allocator_pool_design.md#allocator-interfaces-and-buffer-release)
 defines allocator and buffer-release contracts.
 
-The low-level protocol and [data-stream rules](../protocol/low_level/data_stream.md) remain authoritative for framing,
+The low-level protocol and [data-stream rules](../../protocol/low_level/data_stream.md) remain authoritative for framing,
 size limits, and wire behavior. Reader failures propagate as exceptions: malformed input throws `ProtocolError`, and
 socket failures use `std::system_error`. Socket `EAGAIN` and `EWOULDBLOCK` are translated by the active reader to a
 `WouldBlock` result while preserving read progress.
@@ -334,7 +334,7 @@ decoded frame and completed collection to `WireMessageDecoder::make_message()`. 
 message moves to `IncrementalReceiver`; on failure, helper-owned frame storage and partial inline buffers are
 released by their owners.
 `arrow::Buffer` remains internal and does not appear in public Context or Call interfaces; see the
-[allocator-pool lifetime policy](allocator_pool_design.md#allocator-interfaces-and-buffer-release).
+[allocator-pool lifetime policy](../allocator_pool_design.md#allocator-interfaces-and-buffer-release).
 
 The frame reader reports `PeerClosed` only when EOF occurs before any prefix byte, and `IncrementalReceiver` forwards
 that result. EOF mid-prefix, mid-frame, or before all planned inline buffers arrive throws `ProtocolError`. Socket
@@ -347,22 +347,22 @@ one socket-read phase with its corresponding decode phase.
 
 ## IncrementalReceiver message sequence
 
-The [IncrementalReceiver message sequence](event_loop_incremental_receiver_sequence.mmd) shows the orchestration for
+The [IncrementalReceiver message sequence](diagrams/event_loop_incremental_receiver_sequence.mmd) shows the orchestration for
 one message: creating each reader through the factory and calling it. Reader-internal socket, allocation, and decode
 steps are shown in the separate detail sequences below.
 
-![IncrementalReceiver reads one message](event_loop_incremental_receiver_sequence.svg)
+![IncrementalReceiver reads one message](diagrams/event_loop_incremental_receiver_sequence.svg)
 
 ### IncrementalFrameReader sequence
 
-The [frame-reader sequence](event_loop_incremental_frame_reader_sequence.mmd) shows prefix and body progress,
+The [frame-reader sequence](diagrams/event_loop_incremental_frame_reader_sequence.mmd) shows prefix and body progress,
 allocation after prefix validation, frame decoding, and the reader's `WouldBlock` and EOF outcomes.
 
-![IncrementalFrameReader reads and decodes one frame](event_loop_incremental_frame_reader_sequence.svg)
+![IncrementalFrameReader reads and decodes one frame](diagrams/event_loop_incremental_frame_reader_sequence.svg)
 
 ### IncrementalInlineBufferReader sequence
 
-The [inline-buffer-reader sequence](event_loop_incremental_inline_buffer_reader_sequence.mmd) shows vectorized reads
+The [inline-buffer-reader sequence](diagrams/event_loop_incremental_inline_buffer_reader_sequence.mmd) shows vectorized reads
 over the remaining buffer spans, progress updates after partial reads, and typed message construction.
 
-![IncrementalInlineBufferReader reads buffers and constructs a message](event_loop_incremental_inline_buffer_reader_sequence.svg)
+![IncrementalInlineBufferReader reads buffers and constructs a message](diagrams/event_loop_incremental_inline_buffer_reader_sequence.svg)

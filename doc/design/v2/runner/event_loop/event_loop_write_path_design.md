@@ -78,9 +78,9 @@ transmission is destroyed. The concrete encoder calls `Clear()` before encoding 
 deallocates it ([pinned implementation](https://github.com/google/flatbuffers/blob/v25.2.10/include/flatbuffers/flatbuffer_builder.h#L2442-L2468)).
 The builder may grow for a larger frame and keeps that capacity for subsequent messages.
 
-![EventLoop sending components](event_loop_sending_components.svg)
+![EventLoop sending components](diagrams/event_loop_sending_components.svg)
 
-[Mermaid source](event_loop_sending_components.mmd)
+[Mermaid source](diagrams/event_loop_sending_components.mmd)
 
 ```cpp
 enum class WriteStatus { Complete, WouldBlock };
@@ -213,18 +213,18 @@ Selector admission, scheduling, and the per-call state implementation are descri
 [outbound selector design](event_loop_outbound_selector_design.md), alongside the selector-specific diagrams. The
 shared enqueue handoff and sender transmission remain here:
 
-**Enqueue an outbound builder** ([Mermaid source](event_loop_outbound_enqueue_sequence.mmd)) shows the shared handoff
+**Enqueue an outbound builder** ([Mermaid source](diagrams/event_loop_outbound_enqueue_sequence.mmd)) shows the shared handoff
 from `Context` through the outbound queue, `EventLoop`, and `OutboundMessageSender` to
 `OutboundMessageSelectorInterface`.
 
-![Enqueue an outbound builder](event_loop_outbound_enqueue_sequence.svg)
+![Enqueue an outbound builder](diagrams/event_loop_outbound_enqueue_sequence.svg)
 
-**Write and transmit an outbound message** ([Mermaid source](event_loop_outbound_sender_sequence.mmd)) shows the
+**Write and transmit an outbound message** ([Mermaid source](diagrams/event_loop_outbound_sender_sequence.mmd)) shows the
 EventLoop-facing handoff among `OutboundMessageSender`, `OutboundMessageSelectorInterface`, `WireMessageEncoderInterface`,
 `ActiveTransmissionFactoryInterface`, and `ActiveTransmissionInterface`. The socket remains implicit because the
 factory binds it to the active transmission.
 
-![Write and transmit an outbound message](event_loop_outbound_sender_sequence.svg)
+![Write and transmit an outbound message](diagrams/event_loop_outbound_sender_sequence.svg)
 
 Sender tests inject mock selector and encoder interfaces and an active-transmission factory; they verify that a
 would-block transmission is retained and resumed, another selection happens only after completion, and a null factory

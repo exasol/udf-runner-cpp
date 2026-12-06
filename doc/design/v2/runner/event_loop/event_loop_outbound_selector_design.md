@@ -34,8 +34,8 @@ The selector delegates verified peer credit to the appropriate state's `add_peer
 grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
 selector to its caller. The corresponding inbound processing publishes it to Context. The selector ignores credit for a
 retired call. `available_budget()` is an admission-accounting value, not a send-readiness test. The
-[data-stream rules](../protocol/low_level/data_stream.md#send-budget-and-resetrow_id) govern credit and the first
-batch; [stream management](stream_management.md) governs call identity.
+[data-stream rules](../../protocol/low_level/data_stream.md#send-budget-and-resetrow_id) govern credit and the first
+batch; [stream management](../stream_management.md) governs call identity.
 
 ## Selector implementation
 
@@ -44,7 +44,7 @@ factory for every newly created state. The production factory creates `CallOutbo
 states configured with the same limit. Each call state uses its stored limit when requesting row-aligned slices. The
 limit caps the sum of record-batch buffer bytes in a slice and is separate from the protocol's serialized FlatBuffer
 frame-length limit, which excludes trailing inline buffers
-([message layering](../protocol/low_level/protocol.md#message-layering)). For an inbound call,
+([message layering](../../protocol/low_level/protocol.md#message-layering)). For an inbound call,
 `EventLoop` registers the state after validating a new `OpenCall` and before applying credit from that message.
 `retire_call(stream_id)` removes the ready entry and destroys the state on `CloseCall`; the selector stores only active
 states. The factory closes over construction dependencies, so `EventLoop` neither creates nor receives a
@@ -99,15 +99,15 @@ The shared enqueue handoff to the selector is described in the
 [write path design](event_loop_write_path_design.md#outboundmessageselectorinterface). These diagrams show the
 selector's admission details.
 
-**Admit an opening call** ([Mermaid source](event_loop_outbound_open_call_sequence.mmd)) registers the call state before
+**Admit an opening call** ([Mermaid source](diagrams/event_loop_outbound_open_call_sequence.mmd)) registers the call state before
 admitting its opening builder.
 
-![Admit an opening call](event_loop_outbound_open_call_sequence.svg)
+![Admit an opening call](diagrams/event_loop_outbound_open_call_sequence.svg)
 
-**Admit a later call message** ([Mermaid source](event_loop_outbound_call_message_sequence.mmd)) routes it to a
+**Admit a later call message** ([Mermaid source](diagrams/event_loop_outbound_call_message_sequence.mmd)) routes it to a
 registered call state and discards it if that state was retired.
 
-![Admit a later call message](event_loop_outbound_call_message_sequence.svg)
+![Admit a later call message](diagrams/event_loop_outbound_call_message_sequence.svg)
 
 ## Choosing the next call
 
@@ -121,10 +121,10 @@ message it requeues the call at the tail if its state still has a candidate. A s
 is blocked is not requeued until new work or credit arrives. Each call receives one frame opportunity per visit, and a
 selection attempt examines no more call IDs than were ready when it began.
 
-**Select the next outbound message** ([Mermaid source](event_loop_outbound_next_sequence.mmd)) shows stream-0 priority,
+**Select the next outbound message** ([Mermaid source](diagrams/event_loop_outbound_next_sequence.mmd)) shows stream-0 priority,
 ready-call selection, call-state selection, and row-aligned batch slicing.
 
-![Select the next outbound message](event_loop_outbound_next_sequence.svg)
+![Select the next outbound message](diagrams/event_loop_outbound_next_sequence.svg)
 
 A call-7 batch B blocked on credit does not prevent that call's later independent `Reset` R from being selected by
 `CallOutboundState`; after credit arrives, B's next slice becomes selectable. If calls 7 and 9 remain ready, the
@@ -194,7 +194,7 @@ queue and relies on `RecordBatchSendQueueInterface` to preserve logical batch or
 before requesting a batch slice with its stored `max_record_batch_slice_bytes`, then selects `terminal_controls` only
 when `send_queue.empty()` is true. One accepted composite builder may therefore produce multiple frames and
 peer-visible views without the call state tracking slice boundaries. These choices respect the
-[wire close rules](../protocol/low_level/protocol.md#close-semantics).
+[wire close rules](../../protocol/low_level/protocol.md#close-semantics).
 
 The sketch shows call-state ownership and the send-queue seam. Concrete accepted builders transfer their internal
 message values to `CallOutboundState`. `CallMessage` fragments contain no record batch. Each per-call send queue is

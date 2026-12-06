@@ -29,15 +29,15 @@ Arrow C Data Interface.
   the initial dedicated-thread implementation of `BackgroundThreadInterface`.
 - [background_thread_event_loop_interaction.md](background_thread_event_loop_interaction.md) traces how
   `BackgroundThreadImpl` schedules and delegates work to `EventLoop`.
-- [event_loop_design_overview.md](event_loop_design_overview.md) specifies shared EventLoop components, readiness,
+- [event_loop_design_overview.md](event_loop/event_loop_design_overview.md) specifies shared EventLoop components, readiness,
   and dispatch ordering.
-- [event_loop_write_path_design.md](event_loop_write_path_design.md) specifies outbound admission, sender coordination,
+- [event_loop_write_path_design.md](event_loop/event_loop_write_path_design.md) specifies outbound admission, sender coordination,
   encoding, and transmission.
-- [event_loop_outbound_selector_design.md](event_loop_outbound_selector_design.md) specifies the concrete outbound
+- [event_loop_outbound_selector_design.md](event_loop/event_loop_outbound_selector_design.md) specifies the concrete outbound
   selector, its scheduling rules, and per-call state.
-- [event_loop_read_path_design.md](event_loop_read_path_design.md) specifies inbound reception, decoding, buffer
+- [event_loop_read_path_design.md](event_loop/event_loop_read_path_design.md) specifies inbound reception, decoding, buffer
   ownership, and call handling.
-- [event_loop_incremental_receiver_design.md](event_loop_incremental_receiver_design.md) specifies the per-message
+- [event_loop_incremental_receiver_design.md](event_loop/event_loop_incremental_receiver_design.md) specifies the per-message
   receiver, its frame and inline-buffer readers, and their allocation and decode ownership.
 - [allocator_pool_design.md](allocator_pool_design.md) defines the per-Context allocator pool, allocator interfaces,
   and message-buffer release ownership used by the event loop.
@@ -52,7 +52,7 @@ Arrow C Data Interface.
   and socket ownership handoff.
 
 Mermaid `.mmd` files are the diagram sources of truth. Matching `.svg` files are rendered views linked from the
-documents.
+documents. EventLoop-specific diagram pairs are grouped in [event_loop/diagrams](event_loop/diagrams/).
 
 ## Relationship to the protocol
 
