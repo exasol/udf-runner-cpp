@@ -61,8 +61,9 @@ n/a
   introduced `OutboundMessageSender` to own outbound selection, encoding, and transmission progress behind an
   EventLoop-facing facade, routing call registration and peer credit through it, and converting outbound failures
   through the EventLoop exception boundary;
-  moved the socket and `max_record_batch_slice_bytes` into the sender's construction contract while retaining
-  writable readiness as a per-write hint;
+  kept the borrowed socket and writable readiness as a per-write hint in the sender, and made
+  `OutboundMessageSelector` the sole owner of `max_record_batch_slice_bytes`, supplied with its call-state factory
+  during sender construction;
   collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
   placed Socket after both incremental readers in the message-read sequence; and removed the receiving-components
   diagram. Extracted prefix accumulation, frame allocation and read progress, and frame decoding into

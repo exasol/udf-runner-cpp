@@ -13,7 +13,7 @@ sequenceDiagram
     Note over L,G: EventLoop calls only the sender. The sender retains any active transmission between calls
     L->>G: write_until_would_block(socket_writable)
     Note over G,T: The sender resumes an active transmission and selects another only after it completes
-    G->>S: next(max_record_batch_slice_bytes)
+    G->>S: next()
     S->>Z: check front control
     alt eligible stream-0 control
         Z-->>S: ControlMessage
