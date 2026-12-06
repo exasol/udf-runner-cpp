@@ -8,7 +8,8 @@ flowchart LR
         Z --> S
         S <--> A[CallOutboundStateInterface]
         E --> V[EncodedTransmission]
-        V --> F[ActiveTransmissionFactory]
+        V --> F[Socket-bound ActiveTransmissionFactory]
         F --> T[ActiveTransmissionInterface]
     end
+    L -. borrowed Socket .-> F
     T --> X[Socket]

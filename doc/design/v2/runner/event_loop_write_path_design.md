@@ -12,8 +12,8 @@ and data-stream rules linked there remain authoritative for wire behavior.
 | `OutboundMessageSelector` | Prioritizes stream-0 controls and chooses the next message from a ready call | Stream-0 control FIFO, ready-call queue, and active call states |
 | `CallOutboundState` | Chooses a call's next control message or record-batch slice | Outbound schema, configured slice limit, pending controls, close state, and one `RecordBatchSendQueueInterface` |
 | `WireMessageEncoder` | Encodes one selected message into an `EncodedTransmission`; throws on failure | Temporary conversion state |
-| `ActiveTransmissionFactory` | Creates an active transmission from encoded buffers | Factory callable |
-| `ActiveTransmissionInterface` (implemented by `ActiveTransmission`) | Reports completion or would-block and throws other socket failures | Encoded buffers, segment index, and byte offset |
+| `ActiveTransmissionFactory` | Creates an active transmission from encoded buffers | Borrowed socket reference |
+| `ActiveTransmissionInterface` (implemented by `ActiveTransmission`) | Reports completion or would-block and throws other socket failures | Encoded buffers, borrowed socket reference, segment index, and byte offset |
 
 ## EventLoop outbound dispatch
 
@@ -60,15 +60,17 @@ contains the selection, encoding, and transmission loop; `has_pending_write()` s
 without exposing the selector or active-transmission interfaces. It is true only while a selected transmission still
 has bytes to write; queued but unselected work does not require writable interest because a newly selected
 transmission is tried immediately.
-The constructor borrows the EventLoop-owned socket and takes ownership of an `OutboundMessageSelectorInterface` and
-an `ActiveTransmissionFactory`. The concrete selector is constructed with `max_record_batch_slice_bytes` and the
+The constructor takes ownership of an `OutboundMessageSelectorInterface` and an `ActiveTransmissionFactory`; it does
+not own or access the socket. EventLoop remains the socket owner and constructs the factory with a borrowed `Socket&`.
+The factory and every transmission it creates remain within the socket's lifetime. The concrete selector is
+constructed with `max_record_batch_slice_bytes` and the
 call-state factory; it passes that limit to each call-state constructor. Each call state uses its stored limit when
 requesting row-aligned slices. The limit caps the sum of record-batch buffer bytes in a slice and is separate from
 the protocol's serialized FlatBuffer frame-length limit, which excludes trailing inline buffers
 ([message layering](../protocol/low_level/protocol.md#message-layering)):
 
-The sender requires a non-null selector and a non-empty active-transmission factory. If the factory returns a null
-transmission, the sender throws an internal error that follows the EventLoop terminal-error path.
+The sender requires non-null selector and factory dependencies. If the factory returns a null transmission, the sender
+throws an internal error that follows the EventLoop terminal-error path.
 
 ![EventLoop sending components](event_loop_sending_components.svg)
 
@@ -84,11 +86,24 @@ struct EncodedTransmission {
 class ActiveTransmissionInterface {
 public:
     virtual ~ActiveTransmissionInterface() = default;
-    virtual WriteStatus continue_write(socket::Socket& socket) = 0;
+    virtual WriteStatus continue_write() = 0;
 };
 
-using ActiveTransmissionFactory =
-    std::function<std::unique_ptr<ActiveTransmissionInterface>(EncodedTransmission&&)>;
+class ActiveTransmissionFactory {
+public:
+    explicit ActiveTransmissionFactory(socket::Socket& socket) : socket_(socket) {}
+    virtual ~ActiveTransmissionFactory() = default;
+    virtual std::unique_ptr<ActiveTransmissionInterface> create(EncodedTransmission&& encoded) = 0;
+
+protected:
+    socket::Socket& socket_; // Borrowed; EventLoop outlives the factory and its transmissions.
+};
+
+class SocketActiveTransmissionFactory final : public ActiveTransmissionFactory {
+public:
+    using ActiveTransmissionFactory::ActiveTransmissionFactory;
+    std::unique_ptr<ActiveTransmissionInterface> create(EncodedTransmission&& encoded) override;
+};
 
 class OutboundMessageSelectorInterface;
 
@@ -99,10 +114,10 @@ using CallOutboundStateFactory =
 
 class OutboundMessageSender final {
 public:
-    OutboundMessageSender(socket::Socket& socket,
-                          std::unique_ptr<OutboundMessageSelectorInterface> selector,
-                          WireMessageEncoder encoder, ActiveTransmissionFactory make_transmission)
-        : socket_(socket), selector_(std::move(selector)), encoder_(std::move(encoder)),
+    OutboundMessageSender(std::unique_ptr<OutboundMessageSelectorInterface> selector,
+                          WireMessageEncoder encoder,
+                          std::unique_ptr<ActiveTransmissionFactory> make_transmission)
+        : selector_(std::move(selector)), encoder_(std::move(encoder)),
           make_transmission_(std::move(make_transmission)) {}
     ~OutboundMessageSender(); // Defined after OutboundMessageSelectorInterface is complete.
 
@@ -114,10 +129,9 @@ public:
     void write_until_would_block(bool socket_writable);
 
 private:
-    socket::Socket& socket_; // Borrowed; EventLoop outlives the sender.
     std::unique_ptr<OutboundMessageSelectorInterface> selector_;
     WireMessageEncoder encoder_;
-    ActiveTransmissionFactory make_transmission_;
+    std::unique_ptr<ActiveTransmissionFactory> make_transmission_;
     std::unique_ptr<ActiveTransmissionInterface> active_transmission_;
 };
 
@@ -128,20 +142,20 @@ void OutboundMessageSender::write_until_would_block(bool socket_writable) {
             auto selected = selector_->next();
             if (!selected) return;
             auto encoded = encoder_.encode(std::move(*selected));
-            active_transmission_ = make_transmission_(std::move(encoded));
+            active_transmission_ = make_transmission_->create(std::move(encoded));
             if (!active_transmission_) throw std::logic_error("active-transmission factory returned null");
             may_write = true; // Try the first nonblocking write immediately.
         }
         if (!may_write) return;
 
-        if (active_transmission_->continue_write(socket_) == WriteStatus::WouldBlock) return;
+        if (active_transmission_->continue_write() == WriteStatus::WouldBlock) return;
         active_transmission_.reset(); // Complete before selecting the next message.
         may_write = true;
     }
 }
 ```
 
-Encoding failures and non-would-block socket failures throw. `ActiveTransmission::continue_write()` reports
+Encoding failures and non-would-block socket failures throw. `ActiveTransmissionInterface::continue_write()` reports
 `WouldBlock` for `EAGAIN` or `EWOULDBLOCK` while retaining its progress; `EINTR` is retried by the socket operation.
 EventLoop converts propagated exceptions to `ErrorInfo` at this outbound boundary and stores the first terminal error.
 
@@ -151,8 +165,8 @@ EventLoop converts propagated exceptions to `ErrorInfo` at this outbound boundar
 implements that interface. For a nonzero stream, the selector chooses a ready call ID and that call's state chooses its
 message. The selector returns a `SelectedOutbound` variant to the sender. `WireMessageEncoder` turns it into an
 `EncodedTransmission`, and the injected factory creates an `ActiveTransmissionInterface` whose production implementation
-owns the encoded buffers while writing. The sender finishes that transmission before selecting again. Each alternative
-carries its stream ID, including the per-call queue's ID on `RecordBatchSlice`.
+borrows the factory's socket and owns the encoded buffers while writing. The sender finishes that transmission before
+selecting again. Each alternative carries its stream ID, including the per-call queue's ID on `RecordBatchSlice`.
 
 The selector owns the stream-0 control FIFO and one `CallOutboundStateInterface` object for each active nonzero call.
 The sender hides `OutboundMessageSelector`, `CallOutboundStateInterface`, and `SelectedOutbound` from EventLoop.

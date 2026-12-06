@@ -12,6 +12,7 @@ sequenceDiagram
     participant K as Socket
 
     Note over L,G: EventLoop calls only the sender. The sender retains any active transmission between calls
+    Note over L,F: ActiveTransmissionFactory is constructed with EventLoop's borrowed Socket
     L->>G: write_until_would_block(socket_writable)
     Note over G,T: The sender resumes an active transmission and selects another only after it completes
     Note over S,A: Selector passes max_record_batch_slice_bytes to each call-state constructor
@@ -38,7 +39,7 @@ sequenceDiagram
         E-->>G: EncodedTransmission
         G->>F: create(EncodedTransmission)
         F-->>G: ActiveTransmissionInterface
-        G->>T: continue_write(socket)
+        G->>T: continue_write()
         T->>K: write remaining segments
         K-->>T: bytes written or would-block
         T-->>G: pending or complete
