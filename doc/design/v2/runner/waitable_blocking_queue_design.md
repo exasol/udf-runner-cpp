@@ -2,7 +2,8 @@
 
 `WaitableBlockingQueue<T>` adapts Moodycamel's blocking SPSC queue for a wait-then-drain interface. Its blocking wait
 dequeues one entry from the underlying queue, so the wrapper retains that entry for the next non-blocking dequeue.
-The EventLoop and BackgroundThread designs use the wrapper contract without depending on its storage implementation.
+`InboundQueue` uses this wrapper as its storage and wait primitive; higher-level designs depend on the inbound queue
+contract rather than the wrapper details.
 
 ## Interface
 
@@ -41,15 +42,6 @@ operations; see the [upstream queue documentation](https://github.com/cameron314
 The wrapper owns both the Moodycamel queue and its optional cached entry. It preserves the queue's single-producer,
 single-consumer access pattern: the producer enqueues entries, and the consumer alone calls `wait_dequeue_until()` and
 `try_dequeue()`. Only the consumer accesses the cached entry, so the wrapper adds no synchronization around that slot.
-The wrapper adds no notification descriptor; a Context consumer blocks on the queue itself.
-
-The inbound queue entry and specialization are:
-
-```cpp
-using InboundQueueEntry = std::variant<InboundMessage, BackgroundThreadResult>;
-using InboundQueue = WaitableBlockingQueue<InboundQueueEntry>;
-```
-
-`EventLoop::wait_until()` classifies the entry returned by `wait_dequeue_until()` as inbound availability or shutdown.
-`dequeue_inbound_messages()` later drains through `try_dequeue()`. The wrapper preserves the entry between those calls;
-EventLoop owns terminal-result classification and latching.
+The wrapper adds no notification descriptor; a Context consumer blocks on the queue itself. See the
+[InboundQueue design](inbound_queue_design.md) for the inbound-specific API, terminal-result handling, and thread
+ownership built on this wrapper.

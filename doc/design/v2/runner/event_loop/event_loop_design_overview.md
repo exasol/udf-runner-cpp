@@ -56,8 +56,7 @@ reads the other's mutable transport or dispatch state directly.
 | `InboundMessageReceiver` | Loop; scheduler thread only |
 | `OutboundMessageSender` | Loop; scheduler thread only |
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |
-| `InboundQueue` | Loop owns it; scheduler produces; Context consumes |
-| Observed terminal result | Loop's Context-facing endpoint; Context thread only |
+| `InboundQueue` | Loop owns it; scheduler publishes; Context waits and drains; its terminal-result latch is Context-thread-only |
 | Allocator pool | Context owns it and keeps it alive until loop execution has ended |
 
 `BackgroundThreadImpl` forwards Context-facing calls through the same `InboundQueue` contract used when a thread-pool
@@ -121,9 +120,12 @@ private:
     std::optional<ErrorInfo> first_terminal_error_; // Scheduler thread only.
     bool peer_close_received_{}; // Scheduler thread only.
     // Scheduler-thread-only inbound schema, transport-deadline, and close-exchange state.
-    std::optional<BackgroundThreadResult> observed_terminal_result_; // Context thread only.
 };
 ```
+
+`wait_until()` and `dequeue_inbound_messages()` delegate to `inbound_queue_`. The queue owns inbound entry
+classification and the Context-thread-only terminal-result latch, separate from EventLoop's scheduler-owned transport
+state. See the [InboundQueue design](../inbound_queue_design.md).
 
 ## EventLoop readiness methods
 

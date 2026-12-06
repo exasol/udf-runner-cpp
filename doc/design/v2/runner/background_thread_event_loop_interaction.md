@@ -89,10 +89,10 @@ For worker-initiated close, Context first enqueues `CloseConnection` through the
 `request_shutdown(deadline)` to bound the close exchange. The shutdown request supplies the deadline; it does not
 enqueue another protocol message.
 
-`EventLoop` uses `InboundQueue::wait_dequeue_until()` to wait for inbound work and `InboundQueue::try_dequeue()` to
-drain it. It classifies returned `InboundQueueEntry` values as inbound messages or terminal results; terminal results
-never become protocol messages. The queue's wait-and-drain contract is defined in the
-[WaitableBlockingQueue design](waitable_blocking_queue_design.md). See the authoritative
+`EventLoop` delegates inbound waiting and draining to `InboundQueue`. The queue classifies returned entries, returns
+verified messages in batches, and latches terminal results for subsequent waits; terminal results never become
+protocol messages. Its contract is defined in the
+[InboundQueue design](inbound_queue_design.md). See the authoritative
 [Context-facing contract](background_thread_design.md#context-facing-interface) for queue-entry and message-view rules.
 
 ## Shutdown and failure handoff

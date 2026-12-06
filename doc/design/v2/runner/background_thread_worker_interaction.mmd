@@ -25,24 +25,24 @@ sequenceDiagram
         W->>C: wait_until(deadline)
         C->>B: wait_until(deadline)
         B->>E: delegate wait
-        E->>I: wait_dequeue_until(deadline)
-        alt an entry becomes available
-            I-->>E: InboundQueueEntry reference
-            alt entry is InboundMessage
-                E-->>B: InboundAvailable
-                B-->>C: background wait returns
-                C->>B: dequeue_inbound_messages()
-                B->>E: delegate dequeue
-                E->>I: try_dequeue until empty
-                I-->>E: available entries
-                C-->>W: wait_until() returns after dispatch
-            else entry is BackgroundThreadResult
-                E-->>B: ShutdownRequested(error)
-                B-->>C: background wait returns
-                C-->>W: wait_until() returns terminal result
-            end
+        E->>I: wait_until(deadline)
+        alt inbound message becomes available
+            I-->>E: InboundAvailable
+            E-->>B: InboundAvailable
+            B-->>C: background wait returns
+            C->>B: dequeue_inbound_messages()
+            B->>E: delegate dequeue
+            E->>I: dequeue_messages()
+            I-->>E: InboundBatch (latch any terminal entry)
+            C-->>W: wait_until() returns after dispatch
+        else terminal result is observed
+            I->>I: latch terminal result
+            I-->>E: ShutdownRequested(error)
+            E-->>B: ShutdownRequested(error)
+            B-->>C: background wait returns
+            C-->>W: wait_until() returns terminal result
         else deadline expires
-            I-->>E: nullptr
+            I-->>E: DeadlineExpired
             E-->>B: DeadlineExpired
             B-->>C: background wait returns
             C-->>W: wait_until() returns timeout

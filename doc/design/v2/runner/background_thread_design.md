@@ -28,9 +28,9 @@ references. The event loop is the outbound consumer and inbound producer, while 
 each queue. The two queues are the cross-thread boundary. The outbound queue is a
 `WaitableQueue<SpscQueue<OutboundMessage>>`;
 its eventfd lets the event loop wait for either outbound work or socket readiness. The inbound queue is an
-`InboundQueue`, an alias for `WaitableBlockingQueue<InboundQueueEntry>`. Its enqueue, wait, and dequeue operations form
-the inbound boundary. The [WaitableBlockingQueue design](waitable_blocking_queue_design.md) defines the wrapper's
-contract and ownership.
+`InboundQueue` class that owns the blocking queue, inbound message draining, terminal-result classification, and the
+Context-side terminal-result latch. The [InboundQueue design](inbound_queue_design.md) defines this contract and its
+producer/consumer ownership.
 
 `EventLoop` directly uses each `Context`'s allocator pool for inbound message storage. The pool contract, allocator
 interfaces, and message-buffer release ownership are defined in the [allocator pool design](allocator_pool_design.md).
@@ -108,21 +108,13 @@ has returned; timed-out shutdown waiting never detaches or destroys a running ta
 
 ## Context-facing interface
 
-The inbound queue carries either a verified message or a background event:
-
-```cpp
-using InboundQueueEntry = std::variant<InboundMessage, BackgroundThreadResult>;
-using InboundQueue = WaitableBlockingQueue<InboundQueueEntry>;
-```
-
-`wait_until()` uses `InboundQueue::wait_dequeue_until()` to wait for work or the supplied deadline. A returned entry
-determines whether the result is `InboundAvailable` or `ShutdownRequested`; a null result indicates deadline expiry.
-`dequeue_inbound_messages()` drains entries through `InboundQueue::try_dequeue()`. See the
-[WaitableBlockingQueue design](waitable_blocking_queue_design.md) for the wrapper's wait-and-dequeue behavior.
-
-`EventLoop::wait_until()` first reports any terminal result already latched while draining, then classifies the entry
-returned by `InboundQueue::wait_dequeue_until()`. Context treats `ShutdownRequested` as terminal without draining the
-queue, so terminal results are never exposed as protocol messages.
+`InboundQueue::wait_until()` waits for work or the supplied deadline and reports inbound availability, shutdown, or
+deadline expiry. `InboundQueue::dequeue_messages()` drains verified messages and consumes terminal entries internally.
+The queue latches any observed terminal result and returns it from subsequent waits, so terminal results never appear
+in a protocol message batch. `EventLoop::wait_until()` and `EventLoop::dequeue_inbound_messages()` delegate to these
+Context-side operations; the scheduler publishes messages and terminal results through the queue's producer-side
+operations. See the [InboundQueue design](inbound_queue_design.md) for its wait, drain, and
+latching behavior.
 
 The conceptual Context-facing interface is:
 
