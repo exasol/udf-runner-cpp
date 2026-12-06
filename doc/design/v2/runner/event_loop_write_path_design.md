@@ -8,11 +8,12 @@ and data-stream rules linked there remain authoritative for wire behavior.
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
-| `OutboundMessageSender` | Admits outbound work and writes selected messages until the socket blocks | Selector, encoder, and optional active transmission |
+| `OutboundMessageSender` | Admits outbound work and writes selected messages until the socket blocks | Selector interface, encoder, active-transmission factory, and optional active transmission |
 | `OutboundMessageSelector` | Prioritizes stream-0 controls and chooses the next message from a ready call | Stream-0 control FIFO, ready-call queue, and active call states |
-| `CallOutboundState` | Chooses a call's next control message or record-batch slice | Outbound schema, pending controls, close state, and one `RecordBatchSendQueueInterface` |
-| `WireMessageEncoder` | Encodes one selected message into a complete wire transmission; throws on failure | Temporary conversion state; transfers encoded storage and buffer owners to `ActiveTransmission` |
-| `ActiveTransmission` | Continues writing one encoded transmission, reporting completion or would-block and throwing other socket failures | Length prefix, serialized frame, inline-buffer owners, segment index, and byte offset |
+| `CallOutboundState` | Chooses a call's next control message or record-batch slice | Outbound schema, configured slice limit, pending controls, close state, and one `RecordBatchSendQueueInterface` |
+| `WireMessageEncoder` | Encodes one selected message into an `EncodedTransmission`; throws on failure | Temporary conversion state |
+| `ActiveTransmissionFactory` | Creates an active transmission from encoded buffers | Factory callable |
+| `ActiveTransmissionInterface` (implemented by `ActiveTransmission`) | Reports completion or would-block and throws other socket failures | Encoded buffers, segment index, and byte offset |
 
 ## EventLoop outbound dispatch
 
@@ -56,13 +57,18 @@ void EventLoop::write_outbound_until_would_block(bool socket_writable) {
 `OutboundMessageSender` is the only EventLoop-facing owner of outbound selection and transmission state. EventLoop
 forwards admitted messages, call registration and retirement, and verified peer credit to it. Its write operation
 contains the selection, encoding, and transmission loop; `has_pending_write()` supplies the readiness snapshot
-without exposing `ActiveTransmission`. It is true only while a selected transmission still has bytes to write; queued
-but unselected work does not require writable interest because a newly selected transmission is tried immediately.
-The constructor borrows the EventLoop-owned socket and constructs the selector with
-`max_record_batch_slice_bytes` and the call-state factory. `OutboundMessageSelector` is the sole owner of the limit,
-which caps the sum of record-batch buffer bytes in a selected row-aligned slice. The selector passes the limit to
-per-call selection and batch slicing; it is separate from the protocol's serialized FlatBuffer frame-length limit,
-which excludes trailing inline buffers ([message layering](../protocol/low_level/protocol.md#message-layering)):
+without exposing the selector or active-transmission interfaces. It is true only while a selected transmission still
+has bytes to write; queued but unselected work does not require writable interest because a newly selected
+transmission is tried immediately.
+The constructor borrows the EventLoop-owned socket and takes ownership of an `OutboundMessageSelectorInterface` and
+an `ActiveTransmissionFactory`. The concrete selector is constructed with `max_record_batch_slice_bytes` and the
+call-state factory; it passes that limit to each call-state constructor. Each call state uses its stored limit when
+requesting row-aligned slices. The limit caps the sum of record-batch buffer bytes in a slice and is separate from
+the protocol's serialized FlatBuffer frame-length limit, which excludes trailing inline buffers
+([message layering](../protocol/low_level/protocol.md#message-layering)):
+
+The sender requires a non-null selector and a non-empty active-transmission factory. If the factory returns a null
+transmission, the sender throws an internal error that follows the EventLoop terminal-error path.
 
 ![EventLoop sending components](event_loop_sending_components.svg)
 
@@ -71,16 +77,34 @@ which excludes trailing inline buffers ([message layering](../protocol/low_level
 ```cpp
 enum class WriteStatus { Complete, WouldBlock };
 
+struct EncodedTransmission {
+    // Owns the length prefix, serialized frame, inline-buffer segments, and their buffer owners.
+};
+
+class ActiveTransmissionInterface {
+public:
+    virtual ~ActiveTransmissionInterface() = default;
+    virtual WriteStatus continue_write(socket::Socket& socket) = 0;
+};
+
+using ActiveTransmissionFactory =
+    std::function<std::unique_ptr<ActiveTransmissionInterface>(EncodedTransmission&&)>;
+
+class OutboundMessageSelectorInterface;
+
 class CallOutboundStateInterface;
 using CallOutboundStateFactory =
-    std::function<std::unique_ptr<CallOutboundStateInterface>(std::uint64_t stream_id)>;
+    std::function<std::unique_ptr<CallOutboundStateInterface>(std::uint64_t stream_id,
+                                                              std::uint64_t max_record_batch_slice_bytes)>;
 
 class OutboundMessageSender final {
 public:
-    OutboundMessageSender(socket::Socket& socket, std::uint64_t max_record_batch_slice_bytes,
-                          CallOutboundStateFactory make_call_state, WireMessageEncoder encoder)
-        : socket_(socket), selector_(max_record_batch_slice_bytes, std::move(make_call_state)),
-          encoder_(std::move(encoder)) {}
+    OutboundMessageSender(socket::Socket& socket,
+                          std::unique_ptr<OutboundMessageSelectorInterface> selector,
+                          WireMessageEncoder encoder, ActiveTransmissionFactory make_transmission)
+        : socket_(socket), selector_(std::move(selector)), encoder_(std::move(encoder)),
+          make_transmission_(std::move(make_transmission)) {}
+    ~OutboundMessageSender(); // Defined after OutboundMessageSelectorInterface is complete.
 
     void admit(OutboundMessage&& message);
     void register_call(std::uint64_t stream_id);
@@ -91,18 +115,21 @@ public:
 
 private:
     socket::Socket& socket_; // Borrowed; EventLoop outlives the sender.
-    OutboundMessageSelector selector_;
+    std::unique_ptr<OutboundMessageSelectorInterface> selector_;
     WireMessageEncoder encoder_;
-    std::optional<ActiveTransmission> active_transmission_;
+    ActiveTransmissionFactory make_transmission_;
+    std::unique_ptr<ActiveTransmissionInterface> active_transmission_;
 };
 
 void OutboundMessageSender::write_until_would_block(bool socket_writable) {
     bool may_write = socket_writable;
     while (true) {
         if (!active_transmission_) {
-            auto selected = selector_.next();
+            auto selected = selector_->next();
             if (!selected) return;
-            active_transmission_.emplace(encoder_.encode(std::move(*selected)));
+            auto encoded = encoder_.encode(std::move(*selected));
+            active_transmission_ = make_transmission_(std::move(encoded));
+            if (!active_transmission_) throw std::logic_error("active-transmission factory returned null");
             may_write = true; // Try the first nonblocking write immediately.
         }
         if (!may_write) return;
@@ -120,10 +147,12 @@ EventLoop converts propagated exceptions to `ErrorInfo` at this outbound boundar
 
 ## OutboundMessageSelector
 
-`OutboundMessageSender` owns `OutboundMessageSelector`. For a nonzero stream, the selector chooses a ready call ID and
-that call's state chooses its message. The selector returns a `SelectedOutbound` variant to the sender, which passes it
-to `WireMessageEncoder` and owns the resulting `ActiveTransmission`. The sender finishes that transmission before
-selecting again. Each alternative carries its stream ID, including the per-call queue's ID on `RecordBatchSlice`.
+`OutboundMessageSender` owns an `OutboundMessageSelectorInterface`; the production `OutboundMessageSelector`
+implements that interface. For a nonzero stream, the selector chooses a ready call ID and that call's state chooses its
+message. The selector returns a `SelectedOutbound` variant to the sender. `WireMessageEncoder` turns it into an
+`EncodedTransmission`, and the injected factory creates an `ActiveTransmissionInterface` whose production implementation
+owns the encoded buffers while writing. The sender finishes that transmission before selecting again. Each alternative
+carries its stream ID, including the per-call queue's ID on `RecordBatchSlice`.
 
 The selector owns the stream-0 control FIFO and one `CallOutboundStateInterface` object for each active nonzero call.
 The sender hides `OutboundMessageSelector`, `CallOutboundStateInterface`, and `SelectedOutbound` from EventLoop.
@@ -159,24 +188,39 @@ using SelectedOutbound = std::variant<ControlMessage, CallMessage, RecordBatchSl
 
 class CallOutboundStateInterface {
 public:
+    explicit CallOutboundStateInterface(std::uint64_t max_record_batch_slice_bytes)
+        : max_record_batch_slice_bytes_(max_record_batch_slice_bytes) {}
     virtual ~CallOutboundStateInterface() = default;
     virtual void admit(OutboundMessage&& message) = 0;
     virtual std::uint32_t add_peer_credit(std::uint32_t bytes) = 0;
     virtual bool has_candidate() const noexcept = 0;
     virtual bool has_pending_work() const noexcept = 0;
     // Returns only CallMessage or RecordBatchSlice alternatives.
-    virtual std::optional<SelectedOutbound> next_message(std::uint64_t max_record_batch_slice_bytes) = 0;
+    virtual std::optional<SelectedOutbound> next_message() = 0;
+
+protected:
+    const std::uint64_t max_record_batch_slice_bytes_;
 };
 
-class OutboundMessageSelector {
+class OutboundMessageSelectorInterface {
+public:
+    virtual ~OutboundMessageSelectorInterface() = default;
+    virtual void register_call(std::uint64_t stream_id) = 0;
+    virtual void admit(OutboundMessage&& message) = 0;
+    virtual std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes) = 0;
+    virtual std::optional<SelectedOutbound> next() = 0;
+    virtual void retire_call(std::uint64_t stream_id) = 0;
+};
+
+class OutboundMessageSelector final : public OutboundMessageSelectorInterface {
 public:
     OutboundMessageSelector(std::uint64_t max_record_batch_slice_bytes,
                             CallOutboundStateFactory make_call_state);
-    void register_call(std::uint64_t stream_id);
-    void admit(OutboundMessage&& message);
-    std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes);
-    std::optional<SelectedOutbound> next();
-    void retire_call(std::uint64_t stream_id);
+    void register_call(std::uint64_t stream_id) override;
+    void admit(OutboundMessage&& message) override;
+    std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes) override;
+    std::optional<SelectedOutbound> next() override;
+    void retire_call(std::uint64_t stream_id) override;
 
 private:
     bool has_pending_call_work() const noexcept;
@@ -190,18 +234,20 @@ private:
 
 ### Choosing the next call
 
-The selector creates and owns each `CallOutboundStateInterface` through an injected factory. The production factory
-creates `CallOutboundState`; selector tests inject mock states. An accepted local opening builder registers its
-state during selector admission. For an inbound call, `EventLoop` registers the state after validating a new
-`OpenCall` and before applying credit from that message. `retire_call(stream_id)` removes the ready entry and
-destroys the state on `CloseCall`; the selector stores only active states. The factory closes over construction
+The selector stores `max_record_batch_slice_bytes` so it can pass the configured limit to the call-state factory for
+each newly created state. The factory creates each `CallOutboundStateInterface`; the production factory creates
+`CallOutboundState`, while selector tests inject mock states configured with the same limit. An accepted local opening
+builder registers its state during selector admission. For an inbound call, `EventLoop` registers the state after
+validating a new `OpenCall` and before applying credit from that message. `retire_call(stream_id)` removes the ready
+entry and destroys the state on `CloseCall`; the selector stores only active states. The factory closes over construction
 dependencies, so `EventLoop` neither creates nor receives a `CallOutboundState` reference.
 
 `SendReadyCallQueue` is a FIFO of IDs with at most one entry per call. Selector admission and credit delegation mark
 an affected call ready. `next()` first selects the front stream-0 control, if one is eligible. Otherwise it pops call IDs
-until a state reports `has_candidate()`, invokes that state's `next_message()` with the stored
-`max_record_batch_slice_bytes`, and returns its `SelectedOutbound` variant. A call state returns only the
-`CallMessage` or `RecordBatchSlice` alternatives; the selector returns `ControlMessage` for stream-0 selections. It
+until a state reports `has_candidate()`, invokes that state's `next_message()`, and returns its `SelectedOutbound`
+variant. The call state uses its stored `max_record_batch_slice_bytes` when requesting a batch slice. A call state
+returns only the `CallMessage` or `RecordBatchSlice` alternatives; the selector returns `ControlMessage` for stream-0
+selections. It
 does not inspect call-control fragments or call `RecordBatchSendQueueInterface`. After a selected call message it
 requeues the call at the tail if its state still has a candidate. A state that returns no message because it is
 blocked is not requeued until new work or credit arrives. Each call receives one frame opportunity per visit, and a
@@ -240,8 +286,11 @@ call selection, encoding, and transmission.
 ![Select and transmit the next outbound message](event_loop_outbound_next_sequence.svg)
 
 Selector tests provide a factory returning mock `CallOutboundStateInterface` objects to a real selector. They verify
-stream-0 priority, the `CloseConnection` barrier, round-robin order, duplicate-ready suppression, blocked candidates,
-retirement, and that `next_message()` is invoked only on the selected mock.
+that the factory receives the call ID and configured slice limit, stream-0 priority, the `CloseConnection` barrier,
+round-robin order, duplicate-ready suppression, blocked candidates, retirement, and that `next_message()` is invoked
+only on the selected mock. Sender tests inject a mock selector and an active-transmission factory; they verify that a
+would-block transmission is retained and resumed, another selection happens only after completion, and a null factory
+result becomes a terminal internal failure.
 
 ## CallOutboundState
 
@@ -297,11 +346,11 @@ selected before the next batch slice; this naturally places `OpenCall` and `Data
 Terminal controls are selected only after `pending_controls` and the send queue are empty. Each fragment retains the
 original stream ID, and empty fragments are omitted.
 
-`CallOutboundState::next_message(max_record_batch_slice_bytes)` makes every per-call message choice. It preserves FIFO
-order within each control queue and relies on `RecordBatchSendQueueInterface` to preserve logical batch order. It
-selects `pending_controls` before requesting a batch slice, then selects `terminal_controls` only when
-`send_queue.empty()` is true. One accepted composite builder may therefore produce multiple frames and peer-visible
-views without the call state tracking slice boundaries. These choices respect the
+`CallOutboundState::next_message()` makes every per-call message choice. It preserves FIFO order within each control
+queue and relies on `RecordBatchSendQueueInterface` to preserve logical batch order. It selects `pending_controls`
+before requesting a batch slice with its stored `max_record_batch_slice_bytes`, then selects `terminal_controls` only
+when `send_queue.empty()` is true. One accepted composite builder may therefore produce multiple frames and
+peer-visible views without the call state tracking slice boundaries. These choices respect the
 [wire close rules](../protocol/low_level/protocol.md#close-semantics).
 
 The sketch shows call-state ownership and the send-queue seam. Concrete accepted builders transfer their internal
@@ -341,11 +390,13 @@ protected:
 
 class CallOutboundState final : public CallOutboundStateInterface {
 public:
+    explicit CallOutboundState(std::uint64_t max_record_batch_slice_bytes)
+        : CallOutboundStateInterface(max_record_batch_slice_bytes) {}
     void admit(OutboundMessage&& message) override;
     std::uint32_t add_peer_credit(std::uint32_t bytes) override;
     bool has_candidate() const noexcept override;
     bool has_pending_work() const noexcept override;
-    std::optional<SelectedOutbound> next_message(std::uint64_t max_record_batch_slice_bytes) override;
+    std::optional<SelectedOutbound> next_message() override;
 
 private:
     std::unique_ptr<RecordBatchSendQueueInterface> send_queue_;
@@ -355,13 +406,16 @@ private:
 };
 ```
 
-CallOutboundState tests use a stateful send-queue fake to check credit blocking, pending-control priority over batch
-slices, standalone schema-before-batch ordering, close-after-queue-drain behavior, splitting mixed `CallMessage`
-values, and move-only ownership of each control fragment and batch.
+CallOutboundState tests use a stateful send-queue fake to check that the constructor-configured limit reaches each
+slice request, credit blocking, pending-control priority over batch slices, standalone schema-before-batch ordering,
+close-after-queue-drain behavior, splitting mixed `CallMessage` values, and move-only ownership of each control
+fragment and batch.
 
 ## Close, failure, and ownership
 
-A selected frame already owned by `ActiveTransmission` keeps its buffers until its write completes or the loop aborts.
+A selected frame transfers from `WireMessageEncoder` to `EncodedTransmission`, then moves into the
+`ActiveTransmissionInterface` returned by the factory. The active transmission keeps its buffers until its write
+completes or the loop aborts.
 
 `CloseConnection` is the last accepted connection message. The selector makes it eligible only after its call states
 report no pending work. Because the sender asks for another selection only after the active transmission completes,
@@ -369,10 +423,11 @@ the close cannot pass an active frame. While it waits, the selector continues to
 priority. Once the close frame completes, the loop sends no ordinary traffic and waits for the peer's close message to
 complete the exchange.
 
-Conversion, slicing, encoding, and non-would-block socket failures throw to the EventLoop outbound boundary, which
-stores the first terminal error. The loop stops ordinary socket work and releases unselected controls, batches, and
-active owners. A selected message is not retried after an encoder failure because the connection is terminal;
-successful encoding transfers buffer ownership to `ActiveTransmission`.
+Conversion, slicing, encoding, factory, and non-would-block socket failures throw to the EventLoop outbound boundary,
+which stores the first terminal error. The loop stops ordinary socket work and releases unselected controls, batches,
+and active owners. A selected message is not retried after an encoder or factory failure because the connection is
+terminal. The sender treats a null active-transmission factory result as an internal failure. Successful factory
+creation transfers buffer ownership from `EncodedTransmission` to the active transmission.
 
 An active transmission owns its encoded buffers until completion or abort, and another message is selected only after
 that transmission completes.

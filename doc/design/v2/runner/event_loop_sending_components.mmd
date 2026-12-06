@@ -3,10 +3,12 @@ flowchart LR
     O --> L[EventLoop]
     L --> G
     subgraph G[OutboundMessageSender]
-        S[OutboundMessageSelector] --> E[WireMessageEncoder]
+        S[OutboundMessageSelectorInterface] --> E[WireMessageEncoder]
         S --> Z[Stream-0 control FIFO]
         Z --> S
         S <--> A[CallOutboundStateInterface]
-        E --> T[ActiveTransmission]
+        E --> V[EncodedTransmission]
+        V --> F[ActiveTransmissionFactory]
+        F --> T[ActiveTransmissionInterface]
     end
     T --> X[Socket]

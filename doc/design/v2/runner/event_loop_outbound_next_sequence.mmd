@@ -1,18 +1,20 @@
 sequenceDiagram
     participant L as EventLoop
     participant G as OutboundMessageSender
-    participant S as OutboundMessageSelector
+    participant S as OutboundMessageSelectorInterface
     participant Z as Stream-0 control FIFO
     participant R as SendReadyCallQueue
     participant A as CallOutboundStateInterface
     participant Q as RecordBatchSendQueueInterface
     participant E as WireMessageEncoder
-    participant T as ActiveTransmission
+    participant F as ActiveTransmissionFactory
+    participant T as ActiveTransmissionInterface
     participant K as Socket
 
     Note over L,G: EventLoop calls only the sender. The sender retains any active transmission between calls
     L->>G: write_until_would_block(socket_writable)
     Note over G,T: The sender resumes an active transmission and selects another only after it completes
+    Note over S,A: Selector passes max_record_batch_slice_bytes to each call-state constructor
     G->>S: next()
     S->>Z: check front control
     alt eligible stream-0 control
@@ -24,8 +26,8 @@ sequenceDiagram
         S->>A: has_candidate()
         A-->>S: candidate now or blocked
         opt candidate is available
-            S->>A: next_message(max_record_batch_slice_bytes)
-            A->>Q: dequeue_slice(max_record_batch_slice_bytes)
+            S->>A: next_message()
+            A->>Q: dequeue_slice(max_record_batch_slice_bytes_)
             Q-->>A: row-aligned slice or blocked
             A-->>S: SelectedOutbound(CallMessage or RecordBatchSlice) or none
         end
@@ -33,8 +35,10 @@ sequenceDiagram
     end
     opt selection returned
         G->>E: encode(SelectedOutbound)
-        E-->>G: encoded transmission
-        G->>T: own and continue_write(socket)
+        E-->>G: EncodedTransmission
+        G->>F: create(EncodedTransmission)
+        F-->>G: ActiveTransmissionInterface
+        G->>T: continue_write(socket)
         T->>K: write remaining segments
         K-->>T: bytes written or would-block
         T-->>G: pending or complete
