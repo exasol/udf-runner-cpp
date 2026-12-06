@@ -72,6 +72,58 @@ is created for a locally accepted opening message or a validated peer opening me
 frames are still fully consumed to preserve framing, but do not recreate retired transport state or replenish its
 credit.
 
+## EventLoop class sketch
+
+`EventLoop` implements the Context-facing `BackgroundThreadInterface` operations and the scheduler-facing
+`EventLoopInterface` readiness contract. The constructor takes ownership of the socket, queues, sender, and receiver;
+the receiver retains its non-owning reference to the Context-owned allocator pool. The queue aliases and interface
+definitions are in the [BackgroundThread design](../background_thread_design.md).
+
+The sketch shows the directly owned components and thread-specific state. The concrete representations of inbound
+schema, deadline, and close-exchange state remain internal to the implementation; dispatch behavior is shown below and
+in the path-specific designs.
+
+```cpp
+class EventLoop final : public EventLoopInterface {
+public:
+    EventLoop(socket::Socket socket,
+              WaitableQueue<SpscQueue<OutboundMessage>> outbound_queue,
+              InboundQueue inbound_queue,
+              OutboundMessageSender outbound_sender,
+              InboundMessageReceiver inbound_receiver);
+
+    BackgroundThreadResult wait_until(
+        std::optional<std::chrono::steady_clock::time_point> deadline) override;
+    bool enqueue_outbound_messages(OutboundBatch& messages) override;
+    bool enqueue_outbound_message(OutboundMessage& message) override;
+    InboundBatch dequeue_inbound_messages() override;
+    void request_shutdown(std::chrono::steady_clock::time_point deadline) noexcept override;
+
+    std::vector<WaitableDescriptor> descriptor_snapshot() const override;
+    void dispatch_ready_events(std::span<const EpollReadyEvent> events) override;
+    std::optional<std::chrono::steady_clock::time_point> get_next_deadline() const override;
+
+private:
+    void receive_inbound_until_block_or_terminal();
+    void process_inbound_message(InboundMessage message);
+    void admit_outbound_messages(bool notification_ready);
+    void write_outbound_until_would_block(bool socket_writable);
+    void finish_dispatch();
+
+    socket::Socket socket_;
+    WaitableQueue<SpscQueue<OutboundMessage>> outbound_queue_;
+    InboundQueue inbound_queue_;
+    InboundMessageReceiver inbound_receiver_;
+    OutboundMessageSender outbound_sender_;
+
+    std::optional<ErrorInfo> first_terminal_error_; // Scheduler thread only.
+    bool peer_close_received_{}; // Scheduler thread only.
+    // Scheduler-thread-only inbound schema, transport-deadline, and close-exchange state.
+    std::optional<InboundMessage> staged_inbound_message_; // Context thread only.
+    std::optional<BackgroundThreadResult> observed_terminal_result_; // Context thread only.
+};
+```
+
 ## EventLoop readiness methods
 
 Descriptor tokens distinguish the socket and outbound notification. Registrations use level-triggered readiness.

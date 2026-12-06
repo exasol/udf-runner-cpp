@@ -37,7 +37,7 @@ n/a
 
 ## Internal
 
-- #160: Documented v2 EventLoop transport architecture and outbound encoder interface, and organized EventLoop design docs and diagrams.
+- #160: Documented v2 EventLoop transport architecture, class ownership, outbound encoder interface, and organized design docs and diagrams.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind
