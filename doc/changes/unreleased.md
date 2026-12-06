@@ -64,7 +64,8 @@ n/a
   kept writable readiness as a per-write hint in the sender, configured each call state with
   `max_record_batch_slice_bytes` at construction, injected selector and active-transmission interfaces for sender
   testing, separated encoding into an `EncodedTransmission` value from active write progress, and bound the borrowed
-  socket to `ActiveTransmissionFactory` rather than `OutboundMessageSender`;
+  socket to `SocketActiveTransmissionFactory` rather than `OutboundMessageSender`, with a mockable
+  `ActiveTransmissionFactoryInterface` between them;
   collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
   placed Socket after both incremental readers in the message-read sequence; and removed the receiving-components
   diagram. Extracted prefix accumulation, frame allocation and read progress, and frame decoding into

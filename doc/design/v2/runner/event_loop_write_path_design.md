@@ -12,7 +12,8 @@ and data-stream rules linked there remain authoritative for wire behavior.
 | `OutboundMessageSelector` | Prioritizes stream-0 controls and chooses the next message from a ready call | Stream-0 control FIFO, ready-call queue, and active call states |
 | `CallOutboundState` | Chooses a call's next control message or record-batch slice | Outbound schema, configured slice limit, pending controls, close state, and one `RecordBatchSendQueueInterface` |
 | `WireMessageEncoder` | Encodes one selected message into an `EncodedTransmission`; throws on failure | Temporary conversion state |
-| `ActiveTransmissionFactory` | Creates an active transmission from encoded buffers | Borrowed socket reference |
+| `ActiveTransmissionFactoryInterface` | Creates an active transmission from encoded buffers | No state |
+| `SocketActiveTransmissionFactory` | Implements the factory interface and creates socket-bound transmissions | Borrowed socket reference |
 | `ActiveTransmissionInterface` (implemented by `ActiveTransmission`) | Reports completion or would-block and throws other socket failures | Encoded buffers, borrowed socket reference, segment index, and byte offset |
 
 ## EventLoop outbound dispatch
@@ -60,9 +61,10 @@ contains the selection, encoding, and transmission loop; `has_pending_write()` s
 without exposing the selector or active-transmission interfaces. It is true only while a selected transmission still
 has bytes to write; queued but unselected work does not require writable interest because a newly selected
 transmission is tried immediately.
-The constructor takes ownership of an `OutboundMessageSelectorInterface` and an `ActiveTransmissionFactory`; it does
-not own or access the socket. EventLoop remains the socket owner and constructs the factory with a borrowed `Socket&`.
-The factory and every transmission it creates remain within the socket's lifetime. The concrete selector is
+The constructor takes ownership of an `OutboundMessageSelectorInterface` and an
+`ActiveTransmissionFactoryInterface`; it does not own or access the socket. EventLoop remains the socket owner and
+constructs `SocketActiveTransmissionFactory` with a borrowed `Socket&`. The factory and every transmission it creates
+remain within the socket's lifetime. The concrete selector is
 constructed with `max_record_batch_slice_bytes` and the
 call-state factory; it passes that limit to each call-state constructor. Each call state uses its stored limit when
 requesting row-aligned slices. The limit caps the sum of record-batch buffer bytes in a slice and is separate from
@@ -89,20 +91,19 @@ public:
     virtual WriteStatus continue_write() = 0;
 };
 
-class ActiveTransmissionFactory {
+class ActiveTransmissionFactoryInterface {
 public:
-    explicit ActiveTransmissionFactory(socket::Socket& socket) : socket_(socket) {}
-    virtual ~ActiveTransmissionFactory() = default;
+    virtual ~ActiveTransmissionFactoryInterface() = default;
     virtual std::unique_ptr<ActiveTransmissionInterface> create(EncodedTransmission&& encoded) = 0;
-
-protected:
-    socket::Socket& socket_; // Borrowed; EventLoop outlives the factory and its transmissions.
 };
 
-class SocketActiveTransmissionFactory final : public ActiveTransmissionFactory {
+class SocketActiveTransmissionFactory final : public ActiveTransmissionFactoryInterface {
 public:
-    using ActiveTransmissionFactory::ActiveTransmissionFactory;
+    explicit SocketActiveTransmissionFactory(socket::Socket& socket) : socket_(socket) {}
     std::unique_ptr<ActiveTransmissionInterface> create(EncodedTransmission&& encoded) override;
+
+private:
+    socket::Socket& socket_; // Borrowed; EventLoop outlives the factory and its transmissions.
 };
 
 class OutboundMessageSelectorInterface;
@@ -116,7 +117,7 @@ class OutboundMessageSender final {
 public:
     OutboundMessageSender(std::unique_ptr<OutboundMessageSelectorInterface> selector,
                           WireMessageEncoder encoder,
-                          std::unique_ptr<ActiveTransmissionFactory> make_transmission)
+                          std::unique_ptr<ActiveTransmissionFactoryInterface> make_transmission)
         : selector_(std::move(selector)), encoder_(std::move(encoder)),
           make_transmission_(std::move(make_transmission)) {}
     ~OutboundMessageSender(); // Defined after OutboundMessageSelectorInterface is complete.
@@ -131,7 +132,7 @@ public:
 private:
     std::unique_ptr<OutboundMessageSelectorInterface> selector_;
     WireMessageEncoder encoder_;
-    std::unique_ptr<ActiveTransmissionFactory> make_transmission_;
+    std::unique_ptr<ActiveTransmissionFactoryInterface> make_transmission_;
     std::unique_ptr<ActiveTransmissionInterface> active_transmission_;
 };
 
