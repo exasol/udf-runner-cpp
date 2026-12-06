@@ -65,7 +65,8 @@ n/a
   `max_record_batch_slice_bytes` at construction, injected selector and active-transmission interfaces for sender
   testing, separated encoding into an `EncodedTransmission` value from active write progress, and bound the borrowed
   socket to `SocketActiveTransmissionFactory` rather than `OutboundMessageSender`, with a mockable
-  `ActiveTransmissionFactoryInterface` between them;
+  `ActiveTransmissionFactoryInterface` between them; updated root agent guidance to prefer directly available and
+  isolated host tools, then supported Podman containers, before using Lima;
   collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
   placed Socket after both incremental readers in the message-read sequence; and removed the receiving-components
   diagram. Extracted prefix accumulation, frame allocation and read progress, and frame decoding into
