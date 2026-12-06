@@ -11,7 +11,6 @@ The low-level protocol and data-stream rules linked there remain authoritative f
 | --- | --- | --- |
 | `OutboundMessageSender` | Admits outbound work and writes selected messages until the socket blocks | Selector interface, encoder, active-transmission factory, and optional active transmission |
 | `OutboundMessageSelectorInterface` | Defines outbound admission, selection, call registration, credit, and retirement operations | No state |
-| `CallOutboundState` | Chooses a call's next control message or record-batch slice | Outbound schema, configured slice limit, pending controls, close state, and one `RecordBatchSendQueueInterface` |
 | `WireMessageEncoder` | Encodes one selected message into an `EncodedTransmission`; throws on failure | Temporary conversion state |
 | `ActiveTransmissionFactoryInterface` | Creates an active transmission from encoded buffers | No state |
 | `SocketActiveTransmissionFactory` | Implements the factory interface and creates socket-bound transmissions | Borrowed socket reference |

@@ -6,6 +6,17 @@ This document specifies the concrete outbound selector and its per-call state. T
 and readiness orchestration are described in the [design overview](event_loop_design_overview.md). The low-level
 protocol and data-stream rules linked here remain authoritative for wire behavior.
 
+## Selector components
+
+| Component | Responsibility | Owns |
+| --- | --- | --- |
+| `OutboundMessageSelector` | Admits outbound messages, delegates peer credit, manages call-state lifetime, and selects the next message | Stream-0 control FIFO, active call-state map, and `SendReadyCallQueue` |
+| `CallOutboundStateFactory` | Creates each call's state with its stream ID and configured slice limit | Captured call-state construction dependencies |
+| `CallOutboundStateInterface` | Defines per-call admission, credit, readiness, and next-message operations | Configured record-batch slice limit |
+| `CallOutboundState` | Chooses one call's next control message or record-batch slice | Outbound schema, pending controls, close state, and one `RecordBatchSendQueueInterface` |
+| `SendReadyCallQueue` | Queues call IDs that may have a selectable message, without duplicate entries | FIFO of ready call IDs |
+| `RecordBatchSendQueueInterface` | Owns pending batches, peer send-budget accounting, and row-aligned slicing progress for one call | Queued batches and slicing/accounting state |
+
 ## Selector responsibilities and ownership
 
 `OutboundMessageSender` owns an `OutboundMessageSelectorInterface`; the production `OutboundMessageSelector`
