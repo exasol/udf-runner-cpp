@@ -37,43 +37,7 @@ n/a
 
 ## Internal
 
-- #160: Specified v2 EventLoop transport components, split outbound enqueue and selection sequences, inbound
-  receive pipeline and call-state sequences, defined a per-message `IncrementalReceiver` that coordinates the frame
-  and inline-buffer readers for one complete message, moved allocator acquisition and
-  lifetime-policy lookup to its factory, and documented `InboundMessageReceiver` as the reader lifecycle owner,
-  extracted inbound message handling, and split the EventLoop design into overview, write-path, and read-path
-  documents with readiness pseudocode, a C++ pseudocode sketch for `CallOutboundState::admit()`, explicit first-error
-  storage, queued `CloseConnection` shutdown, write-path sections ordered as dispatch, selector, then call state, and
-  inbound Arrow pool buffers with collection-level allocator lifetime ownership, allocator-backed frame storage
-  retained by `DecodedFrame` without copying and with a custom deleter that always holds its releaser, added one
-  EventLoop exception-to-`ErrorInfo` boundary for inbound failures, and documented
-  allocator-pool lifetime contracts at the EventLoop boundary. Split the IncrementalReceiver success path from the
-  common inbound lifecycle sequence, which shows factory creation, `WouldBlock` retention, and terminal-result handling;
-  moved frame decoding into `IncrementalFrameReader` and typed inbound-message construction into
-  `IncrementalInlineBufferReader`;
-  moved length-prefix accumulation, validation, and frame allocation from `IncrementalReceiver` into
-  `IncrementalFrameReader`;
-  split the IncrementalReceiver sequence into reader handoff, frame-reader, and inline-buffer-reader diagrams, and
-  documented vectorized inline-buffer reads;
-  extracted the per-message reader details into a dedicated IncrementalReceiver design document;
-  limited the EventLoop overview to directly used components and added component tables to the write, read, and
-  IncrementalReceiver design pages;
-  introduced `OutboundMessageSender` to own outbound selection, encoding, and transmission progress behind an
-  EventLoop-facing facade, routing call registration and peer credit through it, and converting outbound failures
-  through the EventLoop exception boundary;
-  kept writable readiness as a per-write hint in the sender, configured each call state with
-  `max_record_batch_slice_bytes` at construction, injected selector and active-transmission interfaces for sender
-  testing, separated encoding into an `EncodedTransmission` value from active write progress, and bound the borrowed
-  socket to `SocketActiveTransmissionFactory` rather than `OutboundMessageSender`, with a mockable
-  `ActiveTransmissionFactoryInterface` between them; updated root agent guidance to prefer directly available and
-  isolated host tools, then supported Podman containers, before using Lima;
-  collapsed call-type branches in the common inbound overview while retaining the message-specific detail sequences;
-  placed Socket after both incremental readers in the message-read sequence; and removed the receiving-components
-  diagram. Extracted prefix accumulation, frame allocation and read progress, and frame decoding into
-  `IncrementalFrameReader`, and inline-buffer plan,
-  allocation, and read progress into `IncrementalInlineBufferReader`. `IncrementalReceiver` uses a per-message helper
-  factory to create the frame reader at message start and the inline-buffer reader when its plan is available, while
-  retaining message-stage orchestration.
+- #160: Documented v2 EventLoop transport architecture and inbound/outbound I/O lifecycles, including socket ownership, selector and transmission factories, incremental receiver responsibilities, and host tool fallback guidance.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind

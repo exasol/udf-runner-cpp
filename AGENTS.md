@@ -57,7 +57,9 @@ Fixes #123
 
 Every ticket addressed by a PR must also be mentioned in
 [`doc/changes/unreleased.md`](doc/changes/unreleased.md), with the ticket
-number and a concise description under the appropriate section:
+number and one concise summary on a single physical line under the appropriate
+section. Use exactly one changelog bullet per ticket; summarize the ticket-level
+outcome instead of listing individual implementation details:
 
 - `Bug Fixes`
 - `Features / Enhancements`
@@ -66,9 +68,10 @@ number and a concise description under the appropriate section:
 
 For a PR addressing multiple tickets, use the primary ticket in the PR title,
 link every ticket in the PR description, and include every ticket in the
-changelog. Do not omit a changelog entry because a change is documentation-only
-or internal; use the appropriate category. The release tooling consumes the
-unreleased changelog, so update it before the PR is merged.
+changelog, with one separate line for each ticket. Do not omit a changelog entry
+because a change is documentation-only or internal; use the appropriate
+category. The release tooling consumes the unreleased changelog, so update it
+before the PR is merged.
 
 ## Agent working guidelines
 
