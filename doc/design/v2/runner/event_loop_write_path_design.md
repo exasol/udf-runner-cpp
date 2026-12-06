@@ -40,7 +40,7 @@ message is selectable. The sender has no separate per-dispatch byte budget:
 void EventLoop::write_outbound_until_would_block(bool socket_writable) {
     if (has_terminal_error()) return;
     try {
-        outbound_sender_.write_until_would_block(socket_, socket_writable, max_frame_buffer_bytes_);
+        outbound_sender_.write_until_would_block(socket_writable);
     } catch (const std::system_error& error) {
         store_first_error({"IO_ERROR", error.what()});
     } catch (const std::exception& error) {
@@ -57,7 +57,11 @@ void EventLoop::write_outbound_until_would_block(bool socket_writable) {
 forwards admitted messages, call registration and retirement, and verified peer credit to it. Its write operation
 contains the selection, encoding, and transmission loop; `has_pending_write()` supplies the readiness snapshot
 without exposing `ActiveTransmission`. It is true only while a selected transmission still has bytes to write; queued
-but unselected work does not require writable interest because a newly selected transmission is tried immediately:
+but unselected work does not require writable interest because a newly selected transmission is tried immediately.
+The constructor borrows the EventLoop-owned socket and stores `max_record_batch_slice_bytes`, which caps the sum of
+record-batch buffer bytes in a selected row-aligned slice. The limit is passed internally to the selector and send
+queue; it is separate from the protocol's serialized FlatBuffer frame-length limit, which excludes trailing inline
+buffers ([message layering](../protocol/low_level/protocol.md#message-layering)):
 
 ![EventLoop sending components](event_loop_sending_components.svg)
 
@@ -68,35 +72,36 @@ enum class WriteStatus { Complete, WouldBlock };
 
 class OutboundMessageSender final {
 public:
-    OutboundMessageSender(OutboundMessageSelector selector, WireMessageEncoder encoder);
+    OutboundMessageSender(socket::Socket& socket, std::uint64_t max_record_batch_slice_bytes,
+                          OutboundMessageSelector selector, WireMessageEncoder encoder);
 
     void admit(OutboundMessage&& message);
     void register_call(std::uint64_t stream_id);
     std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes);
     void retire_call(std::uint64_t stream_id);
     [[nodiscard]] bool has_pending_write() const noexcept;
-    void write_until_would_block(socket::Socket& socket, bool socket_writable,
-                                 std::uint64_t max_frame_buffer_bytes);
+    void write_until_would_block(bool socket_writable);
 
 private:
+    socket::Socket& socket_; // Borrowed; EventLoop outlives the sender.
+    std::uint64_t max_record_batch_slice_bytes_;
     OutboundMessageSelector selector_;
     WireMessageEncoder encoder_;
     std::optional<ActiveTransmission> active_transmission_;
 };
 
-void OutboundMessageSender::write_until_would_block(
-    socket::Socket& socket, bool socket_writable, std::uint64_t max_frame_buffer_bytes) {
+void OutboundMessageSender::write_until_would_block(bool socket_writable) {
     bool may_write = socket_writable;
     while (true) {
         if (!active_transmission_) {
-            auto selected = selector_.next(max_frame_buffer_bytes);
+            auto selected = selector_.next(max_record_batch_slice_bytes_);
             if (!selected) return;
             active_transmission_.emplace(encoder_.encode(std::move(*selected)));
             may_write = true; // Try the first nonblocking write immediately.
         }
         if (!may_write) return;
 
-        if (active_transmission_->continue_write(socket) == WriteStatus::WouldBlock) return;
+        if (active_transmission_->continue_write(socket_) == WriteStatus::WouldBlock) return;
         active_transmission_.reset(); // Complete before selecting the next message.
         may_write = true;
     }
@@ -154,7 +159,7 @@ public:
     virtual bool has_candidate() const noexcept = 0;
     virtual bool has_pending_work() const noexcept = 0;
     // Returns only CallMessage or RecordBatchSlice alternatives.
-    virtual std::optional<SelectedOutbound> next_message(std::uint64_t max_frame_buffer_bytes) = 0;
+    virtual std::optional<SelectedOutbound> next_message(std::uint64_t max_record_batch_slice_bytes) = 0;
 };
 
 using CallOutboundStateFactory =
@@ -166,7 +171,7 @@ public:
     void register_call(std::uint64_t stream_id);
     void admit(OutboundMessage&& message);
     std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes);
-    std::optional<SelectedOutbound> next(std::uint64_t max_frame_buffer_bytes);
+    std::optional<SelectedOutbound> next(std::uint64_t max_record_batch_slice_bytes);
     void retire_call(std::uint64_t stream_id);
 
 private:
@@ -188,9 +193,9 @@ destroys the state on `CloseCall`; the selector stores only active states. The f
 dependencies, so `EventLoop` neither creates nor receives a `CallOutboundState` reference.
 
 `SendReadyCallQueue` is a FIFO of IDs with at most one entry per call. Selector admission and credit delegation mark
-an affected call ready. `next(max_frame_buffer_bytes)` first selects the front stream-0 control, if one is eligible.
+an affected call ready. `next(max_record_batch_slice_bytes)` first selects the front stream-0 control, if one is eligible.
 Otherwise it pops call IDs until a state reports `has_candidate()`, invokes that state's
-`next_message(max_frame_buffer_bytes)`, and returns its `SelectedOutbound` variant. A call state returns only the
+`next_message(max_record_batch_slice_bytes)`, and returns its `SelectedOutbound` variant. A call state returns only the
 `CallMessage` or `RecordBatchSlice` alternatives; the selector returns `ControlMessage` for stream-0 selections. It
 does not inspect call-control fragments or call `RecordBatchSendQueueInterface`. After a selected call message it
 requeues the call at the tail if its state still has a candidate. A state that returns no message because it is
@@ -287,7 +292,7 @@ selected before the next batch slice; this naturally places `OpenCall` and `Data
 Terminal controls are selected only after `pending_controls` and the send queue are empty. Each fragment retains the
 original stream ID, and empty fragments are omitted.
 
-`CallOutboundState::next_message(max_frame_buffer_bytes)` makes every per-call message choice. It preserves FIFO
+`CallOutboundState::next_message(max_record_batch_slice_bytes)` makes every per-call message choice. It preserves FIFO
 order within each control queue and relies on `RecordBatchSendQueueInterface` to preserve logical batch order. It
 selects `pending_controls` before requesting a batch slice, then selects `terminal_controls` only when
 `send_queue.empty()` is true. One accepted composite builder may therefore produce multiple frames and peer-visible
@@ -322,7 +327,7 @@ public:
     virtual void enqueue_batch(RecordBatchWrapper&& batch, std::uint64_t total_bytes,
                                std::uint64_t consumed_budget, bool is_end_of_group) = 0;
     virtual std::uint32_t add_send_budget(std::uint32_t bytes) noexcept = 0;
-    virtual std::optional<RecordBatchSlice> dequeue_slice(std::uint64_t max_frame_buffer_bytes) = 0;
+    virtual std::optional<RecordBatchSlice> dequeue_slice(std::uint64_t max_record_batch_slice_bytes) = 0;
     virtual bool empty() const noexcept = 0;
 
 protected:
@@ -335,7 +340,7 @@ public:
     std::uint32_t add_peer_credit(std::uint32_t bytes) override;
     bool has_candidate() const noexcept override;
     bool has_pending_work() const noexcept override;
-    std::optional<SelectedOutbound> next_message(std::uint64_t max_frame_buffer_bytes) override;
+    std::optional<SelectedOutbound> next_message(std::uint64_t max_record_batch_slice_bytes) override;
 
 private:
     std::unique_ptr<RecordBatchSendQueueInterface> send_queue_;

@@ -11,9 +11,9 @@ sequenceDiagram
     participant K as Socket
 
     Note over L,G: EventLoop calls only the sender. The sender retains any active transmission between calls
-    L->>G: write_until_would_block(socket_writable, max_frame_buffer_bytes)
+    L->>G: write_until_would_block(socket_writable)
     Note over G,T: The sender resumes an active transmission and selects another only after it completes
-    G->>S: next(max_frame_buffer_bytes)
+    G->>S: next(max_record_batch_slice_bytes)
     S->>Z: check front control
     alt eligible stream-0 control
         Z-->>S: ControlMessage
@@ -24,8 +24,8 @@ sequenceDiagram
         S->>A: has_candidate()
         A-->>S: candidate now or blocked
         opt candidate is available
-            S->>A: next_message(max_frame_buffer_bytes)
-            A->>Q: dequeue_slice(max_frame_buffer_bytes)
+            S->>A: next_message(max_record_batch_slice_bytes)
+            A->>Q: dequeue_slice(max_record_batch_slice_bytes)
             Q-->>A: row-aligned slice or blocked
             A-->>S: SelectedOutbound(CallMessage or RecordBatchSlice) or none
         end
