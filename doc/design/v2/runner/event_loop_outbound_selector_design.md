@@ -1,7 +1,7 @@
 # EventLoop Outbound Selector Design
 
-This document specifies the concrete outbound selector and its per-call state. The sender-facing
-`OutboundMessageSelectorInterface`, `SelectedOutbound`, and `RecordBatchSlice` contract is defined in the
+This document specifies the concrete outbound selector and its per-call state. The selector contract
+(`OutboundMessageSelectorInterface`, `SelectedOutbound`, and `RecordBatchSlice`) is defined in the
 [EventLoop write path design](event_loop_write_path_design.md#outboundmessageselectorinterface). Shared EventLoop state
 and readiness orchestration are described in the [design overview](event_loop_design_overview.md). The low-level
 protocol and data-stream rules linked here remain authoritative for wire behavior.
@@ -19,13 +19,9 @@ protocol and data-stream rules linked here remain authoritative for wire behavio
 
 ## Selector responsibilities and ownership
 
-`OutboundMessageSender` owns an `OutboundMessageSelectorInterface`; the production `OutboundMessageSelector`
-implements that interface. For a nonzero stream, the selector chooses a ready call ID and that call's state chooses its
-message. The selector returns a `SelectedOutbound` variant to the sender. `WireMessageEncoder` turns it into an
-`EncodedTransmission`, and the injected factory creates an `ActiveTransmissionInterface` whose production implementation
-borrows the factory's socket, borrows the frame view from the sender-owned encoder, and retains inline-buffer owners
-while writing. The sender finishes that transmission before selecting again. Each alternative carries its stream ID,
-including the per-call queue's ID on `RecordBatchSlice`.
+The production `OutboundMessageSelector` implements `OutboundMessageSelectorInterface`. For a nonzero stream, the
+selector chooses a ready call ID and that call's state chooses its message. `next()` returns a `SelectedOutbound`
+variant. Each alternative carries its stream ID, including the per-call queue's ID on `RecordBatchSlice`.
 
 The selector owns the stream-0 control FIFO and one `CallOutboundStateInterface` object for each active nonzero call.
 It stores accepted stream-0 messages in the control FIFO and routes call messages by their bound stream ID to the active
@@ -36,8 +32,8 @@ already retired is debug-logged and discarded; admission does not recreate the s
 
 The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
 grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
-selector and sender to EventLoop, which publishes it to Context with the corresponding inbound message. The selector
-ignores credit for a retired call. `available_budget()` is an admission-accounting value, not a send-readiness test. The
+selector to its caller. The corresponding inbound processing publishes it to Context. The selector ignores credit for a
+retired call. `available_budget()` is an admission-accounting value, not a send-readiness test. The
 [data-stream rules](../protocol/low_level/data_stream.md#send-budget-and-resetrow_id) govern credit and the first
 batch; [stream management](stream_management.md) governs call identity.
 
@@ -99,9 +95,9 @@ private:
 
 ## Admission sequences
 
-The shared enqueue handoff from `Context` through the outbound queue, `EventLoop`, and `OutboundMessageSender` to the
-selector is shown in the [write path design](event_loop_write_path_design.md#outboundmessageselectorinterface). These
-diagrams show the selector's admission details.
+The shared enqueue handoff to the selector is described in the
+[write path design](event_loop_write_path_design.md#outboundmessageselectorinterface). These diagrams show the
+selector's admission details.
 
 **Admit an opening call** ([Mermaid source](event_loop_outbound_open_call_sequence.mmd)) registers the call state before
 admitting its opening builder.
@@ -138,9 +134,7 @@ selector alternates their IDs while stream 0 is empty.
 
 The stream-0 FIFO has priority over ready calls, except that its front `CloseConnection` waits for all previously
 accepted call work. The selector checks `has_pending_work()` on its call states for that barrier and continues to serve
-ready calls while it waits. Sustained ordinary stream-0 traffic can delay calls. The sender requests another selection
-only after the active transmission is complete, so the close cannot pass an active frame. The selector does not observe
-or track active transmission state.
+ready calls while it waits. Sustained ordinary stream-0 traffic can delay calls.
 
 ## CallOutboundState
 
