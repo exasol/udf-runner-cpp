@@ -14,7 +14,7 @@ sequenceDiagram
     L->>S: admit(opening builder)
     S->>X: admit(opening builder)
     X->>X: register call state(stream_id)
-    X->>A: create state through factory(stream_id)
+    X->>A: create state through factory(stream_id, max_record_batch_slice_bytes)
     A-->>X: registered state
     X->>A: admit(opening builder)
     opt opening message has a record batch

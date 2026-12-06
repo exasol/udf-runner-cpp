@@ -1,0 +1,28 @@
+sequenceDiagram
+    participant L as EventLoop
+    participant G as OutboundMessageSender
+    participant S as OutboundMessageSelector
+    participant E as WireMessageEncoder
+    participant F as ActiveTransmissionFactoryInterface
+    participant T as ActiveTransmissionInterface
+
+    Note over L,F: SocketActiveTransmissionFactory implements F and binds EventLoop's borrowed Socket
+    L->>G: write_until_would_block(socket_writable)
+    loop until no message is selectable or the socket would block
+        G->>S: next()
+        alt message selected
+            S-->>G: SelectedOutbound
+            G->>E: encode(SelectedOutbound)
+            E-->>G: EncodedTransmission
+            G->>F: create(EncodedTransmission)
+            F-->>G: ActiveTransmissionInterface
+            G->>T: continue_write()
+            alt transmission complete
+                T-->>G: Complete
+            else socket would block
+                T-->>G: WouldBlock
+            end
+        else no message selected
+            S-->>G: none
+        end
+    end

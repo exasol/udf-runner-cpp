@@ -283,7 +283,7 @@ then calls `OutboundMessageSelector::next()`. Therefore, when `send_queue.empty(
 last slice, the selector cannot select the following `CloseCall` until that slice's active transmission has
 completed. The selector does not need to observe or track active transmission state.
 
-The outbound sequences separate local call setup, later message admission, and message selection:
+The outbound sequences separate call-state admission, selector internals, and sender-level transmission:
 
 **Enqueue an opening call** ([Mermaid source](event_loop_outbound_open_call_sequence.mmd)) registers the call before
 admitting its opening builder.
@@ -295,10 +295,17 @@ registered call state.
 
 ![Enqueue a later call message](event_loop_outbound_call_message_sequence.svg)
 
-**Select the next outbound message** ([Mermaid source](event_loop_outbound_next_sequence.mmd)) shows stream-0 priority,
-call selection, encoding, and transmission.
+**Select the next outbound message** ([Mermaid source](event_loop_outbound_next_sequence.mmd)) shows only selector
+details: stream-0 priority, ready-call selection, call-state selection, and row-aligned batch slicing.
 
-![Select and transmit the next outbound message](event_loop_outbound_next_sequence.svg)
+![Select the next outbound message](event_loop_outbound_next_sequence.svg)
+
+**Write and transmit an outbound message** ([Mermaid source](event_loop_outbound_sender_sequence.mmd)) shows the
+EventLoop-facing handoff among `OutboundMessageSender`, `OutboundMessageSelector`, `WireMessageEncoder`,
+`ActiveTransmissionFactoryInterface`, and `ActiveTransmissionInterface`. The socket remains implicit because the
+factory binds it to the active transmission.
+
+![Write and transmit an outbound message](event_loop_outbound_sender_sequence.svg)
 
 Selector tests provide a factory returning mock `CallOutboundStateInterface` objects to a real selector. They verify
 that the factory receives the call ID and configured slice limit, stream-0 priority, the `CloseConnection` barrier,

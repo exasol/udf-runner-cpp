@@ -1,47 +1,30 @@
 sequenceDiagram
-    participant L as EventLoop
-    participant G as OutboundMessageSender
-    participant S as OutboundMessageSelectorInterface
+    participant S as OutboundMessageSelector
     participant Z as Stream-0 control FIFO
     participant R as SendReadyCallQueue
     participant A as CallOutboundStateInterface
     participant Q as RecordBatchSendQueueInterface
-    participant E as WireMessageEncoder
-    participant F as ActiveTransmissionFactoryInterface
-    participant T as ActiveTransmissionInterface
-    participant K as Socket
 
-    Note over L,G: EventLoop calls only the sender. The sender retains any active transmission between calls
-    Note over L,F: SocketActiveTransmissionFactory implements F and borrows EventLoop's Socket
-    L->>G: write_until_would_block(socket_writable)
-    Note over G,T: The sender resumes an active transmission and selects another only after it completes
-    Note over S,A: Selector passes max_record_batch_slice_bytes to each call-state constructor
-    G->>S: next()
     S->>Z: check front control
     alt eligible stream-0 control
         Z-->>S: ControlMessage
-        S-->>G: SelectedOutbound(ControlMessage)
     else no eligible stream-0 control
         S->>R: pop_ready_call()
         R-->>S: stream_id
-        S->>A: has_candidate()
-        A-->>S: candidate now or blocked
-        opt candidate is available
-            S->>A: next_message()
-            A->>Q: dequeue_slice(max_record_batch_slice_bytes_)
-            Q-->>A: row-aligned slice or blocked
-            A-->>S: SelectedOutbound(CallMessage or RecordBatchSlice) or none
+        loop inspect each call that was ready at selection start
+            S->>A: has_candidate()
+            A-->>S: candidate or blocked
+            opt candidate is available
+                S->>A: next_message()
+                opt next message is a batch slice
+                    A->>Q: dequeue_slice(max_record_batch_slice_bytes_)
+                    Q-->>A: row-aligned slice or blocked
+                end
+                A-->>S: CallMessage, RecordBatchSlice, or none
+                opt call remains ready
+                    S->>R: requeue stream_id at tail
+                end
+            end
         end
-        S-->>G: SelectedOutbound or none
     end
-    opt selection returned
-        G->>E: encode(SelectedOutbound)
-        E-->>G: EncodedTransmission
-        G->>F: create(EncodedTransmission)
-        F-->>G: ActiveTransmissionInterface
-        G->>T: continue_write()
-        T->>K: write remaining segments
-        K-->>T: bytes written or would-block
-        T-->>G: pending or complete
-    end
-    Note over A,Q: Pending controls precede batch slices and CloseCall waits for the send queue to empty
+    Note over S,Q: CloseConnection waits for outstanding call work. Call states select pending controls before batch slices and use their configured limit.
