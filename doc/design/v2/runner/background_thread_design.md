@@ -27,11 +27,10 @@ The [Mermaid source](background_thread_ownership.mmd) is the source of truth for
 references. The event loop is the outbound consumer and inbound producer, while Context is the opposite endpoint of
 each queue. The two queues are the cross-thread boundary. The outbound queue is a
 `WaitableQueue<SpscQueue<OutboundMessage>>`;
-its eventfd lets the event loop wait for either outbound work or socket readiness. The inbound queue is Moodycamel's
-unbounded `BlockingReaderWriterQueue<InboundQueueEntry>`. It has dynamically growing storage and adds blocking and
-timed blocking dequeue operations to the non-circular SPSC queue API. The repository's `SpscQueue` alias names the
-nonblocking `ReaderWriterQueue`; the inbound queue uses the blocking counterpart from the same upstream library.
-See the [Moodycamel queue documentation](https://github.com/cameron314/readerwriterqueue#use).
+its eventfd lets the event loop wait for either outbound work or socket readiness. The inbound queue is an
+`InboundQueue`, an alias for `WaitableBlockingQueue<InboundQueueEntry>`. Its enqueue, wait, and dequeue operations form
+the inbound boundary. The [WaitableBlockingQueue design](waitable_blocking_queue_design.md) defines the wrapper's
+contract and ownership.
 
 `EventLoop` directly uses each `Context`'s allocator pool for inbound message storage. The pool contract, allocator
 interfaces, and message-buffer release ownership are defined in the [allocator pool design](allocator_pool_design.md).
@@ -113,16 +112,17 @@ The inbound queue carries either a verified message or a background event:
 
 ```cpp
 using InboundQueueEntry = std::variant<InboundMessage, BackgroundThreadResult>;
-using InboundQueue = third_party::moodycamel::BlockingReaderWriterQueue<InboundQueueEntry>;
+using InboundQueue = WaitableBlockingQueue<InboundQueueEntry>;
 ```
 
-`wait_until()` waits on this queue, using a timed blocking dequeue when the caller supplies a deadline. If it removes an
-inbound message, it stages that message inside `BackgroundThreadImpl` and returns `InboundAvailable`; the next
-`dequeue_inbound_messages()` includes the staged message before draining the remaining available entries. A terminal
-entry is latched and returned as `ShutdownRequested`. `dequeue_inbound_messages()` also recognizes and latches a
-terminal entry if it encounters one while draining, and never exposes that entry as a protocol message. This preserves
-the existing wait-then-drain interface without an inbound notification fd. The non-circular queue grows as needed;
-only its consumer blocks when it is empty.
+`wait_until()` uses `InboundQueue::wait_dequeue_until()` to wait for work or the supplied deadline. A returned entry
+determines whether the result is `InboundAvailable` or `ShutdownRequested`; a null result indicates deadline expiry.
+`dequeue_inbound_messages()` drains entries through `InboundQueue::try_dequeue()`. See the
+[WaitableBlockingQueue design](waitable_blocking_queue_design.md) for the wrapper's wait-and-dequeue behavior.
+
+`EventLoop::wait_until()` first reports any terminal result already latched while draining, then classifies the entry
+returned by `InboundQueue::wait_dequeue_until()`. Context treats `ShutdownRequested` as terminal without draining the
+queue, so terminal results are never exposed as protocol messages.
 
 The conceptual Context-facing interface is:
 

@@ -5,7 +5,7 @@ sequenceDiagram
     participant B as BackgroundThreadImpl
     participant E as EventLoop
     participant O as Outbound Queue / eventfd
-    participant I as Inbound Queue
+    participant I as InboundQueue
 
     CM->>B: construct with EventLoop and LinuxEpoll
     CM->>B: start after loop and queue setup
@@ -25,15 +25,28 @@ sequenceDiagram
         W->>C: wait_until(deadline)
         C->>B: wait_until(deadline)
         B->>E: delegate wait
-        E->>I: wait for inbound entry
-        Note over E,I: A verified message or terminal result arrives from the background thread.
-        I-->>E: inbound entry available
-        E-->>B: InboundAvailable or ShutdownRequested
-        B-->>C: background wait returns
-        C->>B: dequeue_inbound_messages()
-        B->>E: delegate dequeue
-        E->>I: drain and transfer available entries
-        C-->>W: wait_until() returns after dispatch
+        E->>I: wait_dequeue_until(deadline)
+        alt an entry becomes available
+            I-->>E: InboundQueueEntry reference
+            alt entry is InboundMessage
+                E-->>B: InboundAvailable
+                B-->>C: background wait returns
+                C->>B: dequeue_inbound_messages()
+                B->>E: delegate dequeue
+                E->>I: try_dequeue until empty
+                I-->>E: available entries
+                C-->>W: wait_until() returns after dispatch
+            else entry is BackgroundThreadResult
+                E-->>B: ShutdownRequested(error)
+                B-->>C: background wait returns
+                C-->>W: wait_until() returns terminal result
+            end
+        else deadline expires
+            I-->>E: nullptr
+            E-->>B: DeadlineExpired
+            B-->>C: background wait returns
+            C-->>W: wait_until() returns timeout
+        end
     end
 
     rect rgb(255, 245, 230)

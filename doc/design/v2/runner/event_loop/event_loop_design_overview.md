@@ -56,12 +56,13 @@ reads the other's mutable transport or dispatch state directly.
 | `InboundMessageReceiver` | Loop; scheduler thread only |
 | `OutboundMessageSender` | Loop; scheduler thread only |
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |
-| Inbound blocking SPSC queue | Scheduler produces; Context consumes |
-| Staged inbound message and observed terminal result | Loop's Context-facing endpoint; Context thread only |
+| `InboundQueue` | Loop owns it; scheduler produces; Context consumes |
+| Observed terminal result | Loop's Context-facing endpoint; Context thread only |
 | Allocator pool | Context owns it and keeps it alive until loop execution has ended |
 
-`BackgroundThreadImpl` forwards Context-facing calls; staging belongs to the loop's Context-facing endpoint so direct
-pool scheduling has identical behavior. It is not shared with the scheduler-side `InboundMessageReceiver`.
+`BackgroundThreadImpl` forwards Context-facing calls through the same `InboundQueue` contract used when a thread-pool
+scheduler accesses `EventLoop` directly. Queue implementation details are specified in the
+[WaitableBlockingQueue design](../waitable_blocking_queue_design.md), separate from EventLoop's dispatch state.
 
 Per-call outbound transport state is owned by the sender; its implementation and per-call queue are described in the
 [outbound selector design](event_loop_outbound_selector_design.md#calloutboundstate). EventLoop holds no worker `Call`
@@ -77,7 +78,8 @@ credit.
 `EventLoop` implements the Context-facing `BackgroundThreadInterface` operations and the scheduler-facing
 `EventLoopInterface` readiness contract. The constructor takes ownership of the socket, queues, sender, and receiver;
 the receiver retains its non-owning reference to the Context-owned allocator pool. The queue aliases and interface
-definitions are in the [BackgroundThread design](../background_thread_design.md).
+definitions are in the [BackgroundThread design](../background_thread_design.md); the queue wrapper contract is in the
+[WaitableBlockingQueue design](../waitable_blocking_queue_design.md).
 
 The sketch shows the directly owned components and thread-specific state. The concrete representations of inbound
 schema, deadline, and close-exchange state remain internal to the implementation; dispatch behavior is shown below and
@@ -119,7 +121,6 @@ private:
     std::optional<ErrorInfo> first_terminal_error_; // Scheduler thread only.
     bool peer_close_received_{}; // Scheduler thread only.
     // Scheduler-thread-only inbound schema, transport-deadline, and close-exchange state.
-    std::optional<InboundMessage> staged_inbound_message_; // Context thread only.
     std::optional<BackgroundThreadResult> observed_terminal_result_; // Context thread only.
 };
 ```
