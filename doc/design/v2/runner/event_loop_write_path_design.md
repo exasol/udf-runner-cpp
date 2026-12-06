@@ -9,9 +9,10 @@ The low-level protocol and data-stream rules linked there remain authoritative f
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
-| `OutboundMessageSender` | Admits outbound work and writes selected messages until the socket blocks | Selector interface, encoder, active-transmission factory, and optional active transmission |
+| `OutboundMessageSender` | Admits outbound work and writes selected messages until the socket blocks | Selector interface, encoder interface, active-transmission factory, and optional active transmission |
 | `OutboundMessageSelectorInterface` | Defines outbound admission, selection, call registration, credit, and retirement operations | No state |
-| `WireMessageEncoder` | Encodes one selected message into an `EncodedTransmission`; throws on failure | Reusable `FlatBufferBuilder` and temporary conversion state |
+| `WireMessageEncoderInterface` | Defines encoding of one selected message into an `EncodedTransmission`; failures propagate | No state |
+| `WireMessageEncoder` | Implements the encoder interface and encodes one selected message; throws on failure | Reusable `FlatBufferBuilder` and temporary conversion state |
 | `ActiveTransmissionFactoryInterface` | Creates an active transmission from encoded buffers | No state |
 | `SocketActiveTransmissionFactory` | Implements the factory interface and creates socket-bound transmissions | Borrowed socket reference |
 | `ActiveTransmissionInterface` (implemented by `ActiveTransmission`) | Reports completion or would-block and throws other socket failures | Inline-buffer owners, borrowed frame view and socket reference, segment index, and byte offset |
@@ -61,16 +62,18 @@ contains the selection, encoding, and transmission loop; `has_pending_write()` s
 without exposing the selector or active-transmission interfaces. It is true only while a selected transmission still
 has bytes to write; queued but unselected work does not require writable interest because a newly selected
 transmission is tried immediately.
-The constructor takes ownership of an `OutboundMessageSelectorInterface` and an
+The constructor takes ownership of an `OutboundMessageSelectorInterface`, a `WireMessageEncoderInterface`, and an
 `ActiveTransmissionFactoryInterface`; it does not own or access the socket. EventLoop remains the socket owner and
 constructs `SocketActiveTransmissionFactory` with a borrowed `Socket&`. The factory and every transmission it creates
 remain within the socket's lifetime:
 
-The sender requires non-null selector and factory dependencies. If the factory returns a null transmission, the sender
-throws an internal error that follows the EventLoop terminal-error path.
+The sender requires non-null selector, encoder, and factory dependencies. If the factory returns a null transmission,
+the sender throws an internal error that follows the EventLoop terminal-error path.
 
-`WireMessageEncoder` retains a `FlatBufferBuilder` and reuses its allocation across messages. It calls `Clear()` before
-encoding the next frame, only after the previous active transmission has been destroyed. In the pinned FlatBuffers
+The concrete `WireMessageEncoder` retains a `FlatBufferBuilder` and reuses its allocation across messages. The sender
+uses the `WireMessageEncoderInterface`, so tests can inject a mock encoder. The returned `serialized_frame` view remains
+valid until the next `encode()` call or encoder destruction; the sender does not encode again until the previous active
+transmission is destroyed. The concrete encoder calls `Clear()` before encoding the next frame. In the pinned FlatBuffers
 25.2.10 implementation, `Clear()` resets builder state without deallocating the backing buffer; `Reset()` also
 deallocates it ([pinned implementation](https://github.com/google/flatbuffers/blob/v25.2.10/include/flatbuffers/flatbuffer_builder.h#L2442-L2468)).
 The builder may grow for a larger frame and keeps that capacity for subsequent messages.
@@ -89,9 +92,15 @@ struct EncodedTransmission {
     std::vector<std::span<const std::byte>> inline_buffers; // Views backed by inline_buffer_owners.
 };
 
-class WireMessageEncoder {
+class WireMessageEncoderInterface {
 public:
-    EncodedTransmission encode(SelectedOutbound&& message);
+    virtual ~WireMessageEncoderInterface() = default;
+    virtual EncodedTransmission encode(SelectedOutbound&& message) = 0;
+};
+
+class WireMessageEncoder final : public WireMessageEncoderInterface {
+public:
+    EncodedTransmission encode(SelectedOutbound&& message) override;
 
 private:
     flatbuffers::FlatBufferBuilder frame_builder_;
@@ -123,7 +132,7 @@ class OutboundMessageSelectorInterface;
 class OutboundMessageSender final {
 public:
     OutboundMessageSender(std::unique_ptr<OutboundMessageSelectorInterface> selector,
-                          WireMessageEncoder encoder,
+                          std::unique_ptr<WireMessageEncoderInterface> encoder,
                           std::unique_ptr<ActiveTransmissionFactoryInterface> make_transmission)
         : selector_(std::move(selector)), encoder_(std::move(encoder)),
           make_transmission_(std::move(make_transmission)) {}
@@ -138,7 +147,7 @@ public:
 
 private:
     std::unique_ptr<OutboundMessageSelectorInterface> selector_;
-    WireMessageEncoder encoder_;
+    std::unique_ptr<WireMessageEncoderInterface> encoder_;
     std::unique_ptr<ActiveTransmissionFactoryInterface> make_transmission_;
     std::unique_ptr<ActiveTransmissionInterface> active_transmission_;
 };
@@ -149,7 +158,7 @@ void OutboundMessageSender::write_until_would_block(bool socket_writable) {
         if (!active_transmission_) {
             auto selected = selector_->next();
             if (!selected) return;
-            auto encoded = encoder_.encode(std::move(*selected));
+            auto encoded = encoder_->encode(std::move(*selected));
             active_transmission_ = make_transmission_->create(std::move(encoded));
             if (!active_transmission_) throw std::logic_error("active-transmission factory returned null");
             may_write = true; // Try the first nonblocking write immediately.
@@ -211,15 +220,15 @@ from `Context` through the outbound queue, `EventLoop`, and `OutboundMessageSend
 ![Enqueue an outbound builder](event_loop_outbound_enqueue_sequence.svg)
 
 **Write and transmit an outbound message** ([Mermaid source](event_loop_outbound_sender_sequence.mmd)) shows the
-EventLoop-facing handoff among `OutboundMessageSender`, `OutboundMessageSelectorInterface`, `WireMessageEncoder`,
+EventLoop-facing handoff among `OutboundMessageSender`, `OutboundMessageSelectorInterface`, `WireMessageEncoderInterface`,
 `ActiveTransmissionFactoryInterface`, and `ActiveTransmissionInterface`. The socket remains implicit because the
 factory binds it to the active transmission.
 
 ![Write and transmit an outbound message](event_loop_outbound_sender_sequence.svg)
 
-Sender tests inject a mock selector and an active-transmission factory; they verify that a would-block transmission is
-retained and resumed, another selection happens only after completion, and a null factory result becomes a terminal
-internal failure.
+Sender tests inject mock selector and encoder interfaces and an active-transmission factory; they verify that a
+would-block transmission is retained and resumed, another selection happens only after completion, and a null factory
+result becomes a terminal internal failure.
 
 ## Close, failure, and ownership
 

@@ -3,7 +3,9 @@ flowchart LR
     O --> L[EventLoop]
     L --> G
     subgraph G[OutboundMessageSender]
-        S[OutboundMessageSelectorInterface] --> E[WireMessageEncoder]
+        C[Sender coordination] --> S[OutboundMessageSelectorInterface]
+        C --> E[WireMessageEncoderInterface]
+        W[WireMessageEncoder] -. implements .-> E
         S --> Z[Stream-0 control FIFO]
         Z --> S
         S <--> A[CallOutboundStateInterface]
