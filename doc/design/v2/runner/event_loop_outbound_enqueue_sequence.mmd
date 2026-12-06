@@ -3,7 +3,7 @@ sequenceDiagram
     participant O as Outbound SPSC queue
     participant L as EventLoop
     participant S as OutboundMessageSender
-    participant X as OutboundMessageSelector
+    participant X as OutboundMessageSelectorInterface
 
     C->>O: enqueue accepted opening or call builder(stream_id)
     L->>O: drain outbound queue

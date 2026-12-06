@@ -10,7 +10,7 @@ The low-level protocol and data-stream rules linked there remain authoritative f
 | Component | Responsibility | Owns |
 | --- | --- | --- |
 | `OutboundMessageSender` | Admits outbound work and writes selected messages until the socket blocks | Selector interface, encoder, active-transmission factory, and optional active transmission |
-| `OutboundMessageSelector` | Prioritizes stream-0 controls and chooses the next message from a ready call | Stream-0 control FIFO, ready-call queue, and active call states |
+| `OutboundMessageSelectorInterface` | Defines outbound admission, selection, call registration, credit, and retirement operations | No state |
 | `CallOutboundState` | Chooses a call's next control message or record-batch slice | Outbound schema, configured slice limit, pending controls, close state, and one `RecordBatchSendQueueInterface` |
 | `WireMessageEncoder` | Encodes one selected message into an `EncodedTransmission`; throws on failure | Temporary conversion state |
 | `ActiveTransmissionFactoryInterface` | Creates an active transmission from encoded buffers | No state |
@@ -65,12 +65,7 @@ transmission is tried immediately.
 The constructor takes ownership of an `OutboundMessageSelectorInterface` and an
 `ActiveTransmissionFactoryInterface`; it does not own or access the socket. EventLoop remains the socket owner and
 constructs `SocketActiveTransmissionFactory` with a borrowed `Socket&`. The factory and every transmission it creates
-remain within the socket's lifetime. The concrete selector is
-constructed with `max_record_batch_slice_bytes` and the
-call-state factory; it passes that limit to each call-state constructor. Each call state uses its stored limit when
-requesting row-aligned slices. The limit caps the sum of record-batch buffer bytes in a slice and is separate from
-the protocol's serialized FlatBuffer frame-length limit, which excludes trailing inline buffers
-([message layering](../protocol/low_level/protocol.md#message-layering)):
+remain within the socket's lifetime:
 
 The sender requires non-null selector and factory dependencies. If the factory returns a null transmission, the sender
 throws an internal error that follows the EventLoop terminal-error path.
@@ -194,12 +189,13 @@ Selector admission, scheduling, and the per-call state implementation are descri
 shared enqueue handoff and sender transmission remain here:
 
 **Enqueue an outbound builder** ([Mermaid source](event_loop_outbound_enqueue_sequence.mmd)) shows the shared handoff
-from `Context` through the outbound queue, `EventLoop`, and `OutboundMessageSender` to `OutboundMessageSelector`.
+from `Context` through the outbound queue, `EventLoop`, and `OutboundMessageSender` to
+`OutboundMessageSelectorInterface`.
 
 ![Enqueue an outbound builder](event_loop_outbound_enqueue_sequence.svg)
 
 **Write and transmit an outbound message** ([Mermaid source](event_loop_outbound_sender_sequence.mmd)) shows the
-EventLoop-facing handoff among `OutboundMessageSender`, `OutboundMessageSelector`, `WireMessageEncoder`,
+EventLoop-facing handoff among `OutboundMessageSender`, `OutboundMessageSelectorInterface`, `WireMessageEncoder`,
 `ActiveTransmissionFactoryInterface`, and `ActiveTransmissionInterface`. The socket remains implicit because the
 factory binds it to the active transmission.
 

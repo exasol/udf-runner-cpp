@@ -31,8 +31,12 @@ batch; [stream management](stream_management.md) governs call identity.
 
 ## Selector implementation
 
-The configured slice limit is passed to the call-state factory for every newly created state. The production factory
-creates `CallOutboundState`; selector tests inject mock states configured with the same limit. For an inbound call,
+`OutboundMessageSelector` stores `max_record_batch_slice_bytes` and passes the configured limit to the call-state
+factory for every newly created state. The production factory creates `CallOutboundState`; selector tests inject mock
+states configured with the same limit. Each call state uses its stored limit when requesting row-aligned slices. The
+limit caps the sum of record-batch buffer bytes in a slice and is separate from the protocol's serialized FlatBuffer
+frame-length limit, which excludes trailing inline buffers
+([message layering](../protocol/low_level/protocol.md#message-layering)). For an inbound call,
 `EventLoop` registers the state after validating a new `OpenCall` and before applying credit from that message.
 `retire_call(stream_id)` removes the ready entry and destroys the state on `CloseCall`; the selector stores only active
 states. The factory closes over construction dependencies, so `EventLoop` neither creates nor receives a
