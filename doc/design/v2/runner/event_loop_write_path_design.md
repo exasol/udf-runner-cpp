@@ -283,17 +283,23 @@ then calls `OutboundMessageSelector::next()`. Therefore, when `send_queue.empty(
 last slice, the selector cannot select the following `CloseCall` until that slice's active transmission has
 completed. The selector does not need to observe or track active transmission state.
 
-The outbound sequences separate call-state admission, selector internals, and sender-level transmission:
+The outbound sequences separate the handoff to `OutboundMessageSelector`, selector admission details, message
+selection, and sender-level transmission:
 
-**Enqueue an opening call** ([Mermaid source](event_loop_outbound_open_call_sequence.mmd)) registers the call before
-admitting its opening builder.
+**Enqueue an outbound builder** ([Mermaid source](event_loop_outbound_enqueue_sequence.mmd)) shows the shared handoff
+from `Context` through the outbound queue, `EventLoop`, and `OutboundMessageSender` to `OutboundMessageSelector`.
 
-![Enqueue an opening call](event_loop_outbound_open_call_sequence.svg)
+![Enqueue an outbound builder](event_loop_outbound_enqueue_sequence.svg)
 
-**Enqueue a later call message** ([Mermaid source](event_loop_outbound_call_message_sequence.mmd)) routes it to the
-registered call state.
+**Admit an opening call** ([Mermaid source](event_loop_outbound_open_call_sequence.mmd)) shows the selector registering
+the call state before admitting the opening builder.
 
-![Enqueue a later call message](event_loop_outbound_call_message_sequence.svg)
+![Admit an opening call](event_loop_outbound_open_call_sequence.svg)
+
+**Admit a later call message** ([Mermaid source](event_loop_outbound_call_message_sequence.mmd)) shows the selector
+routing it to a registered call state and discarding it if the state was retired.
+
+![Admit a later call message](event_loop_outbound_call_message_sequence.svg)
 
 **Select the next outbound message** ([Mermaid source](event_loop_outbound_next_sequence.mmd)) shows only selector
 details: stream-0 priority, ready-call selection, call-state selection, and row-aligned batch slicing.
