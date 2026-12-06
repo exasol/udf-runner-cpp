@@ -38,7 +38,9 @@ boundary, and `OutboundMessageSender` hides outbound selection, encoding, and tr
 | `OutboundMessageSender` | Admits outbound messages, maintains call lifecycle and peer credit, and writes selected messages until the socket blocks | Outbound selection and transmission progress |
 | `InboundMessageReceiver` | Creates and retires one reader per message, preserving it while the socket would block | Per-message reader lifecycle state |
 
-See the [write path design](event_loop_write_path_design.md), [read path design](event_loop_read_path_design.md), and
+See the [write path design](event_loop_write_path_design.md),
+[outbound selector design](event_loop_outbound_selector_design.md),
+[read path design](event_loop_read_path_design.md), and
 [IncrementalReceiver design](event_loop_incremental_receiver_design.md) for path-specific component behavior and
 pseudocode. The matching Mermaid sources and SVGs remain alongside those documents.
 
@@ -62,8 +64,8 @@ reads the other's mutable transport or dispatch state directly.
 pool scheduling has identical behavior. It is not shared with the scheduler-side `InboundMessageReceiver`.
 
 Per-call outbound transport state is owned by the sender; its implementation and per-call queue are described in the
-[write path design](event_loop_write_path_design.md#calloutboundstate). EventLoop holds no worker `Call` object and
-accesses outbound state only through `OutboundMessageSender`. It also owns inbound schema state.
+[outbound selector design](event_loop_outbound_selector_design.md#calloutboundstate). EventLoop holds no worker `Call`
+object and accesses outbound state only through `OutboundMessageSender`. It also owns inbound schema state.
 Context retains the authoritative worker-facing registry and stream validation described in
 [stream management](stream_management.md). Transport state
 is created for a locally accepted opening message or a validated peer opening message and is retired on close. Late

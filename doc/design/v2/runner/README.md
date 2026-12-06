@@ -31,8 +31,10 @@ Arrow C Data Interface.
   `BackgroundThreadImpl` schedules and delegates work to `EventLoop`.
 - [event_loop_design_overview.md](event_loop_design_overview.md) specifies shared EventLoop components, readiness,
   and dispatch ordering.
-- [event_loop_write_path_design.md](event_loop_write_path_design.md) specifies outbound admission, selection, encoding,
-  and transmission.
+- [event_loop_write_path_design.md](event_loop_write_path_design.md) specifies outbound admission, sender coordination,
+  encoding, and transmission.
+- [event_loop_outbound_selector_design.md](event_loop_outbound_selector_design.md) specifies the concrete outbound
+  selector, its scheduling rules, and per-call state.
 - [event_loop_read_path_design.md](event_loop_read_path_design.md) specifies inbound reception, decoding, buffer
   ownership, and call handling.
 - [event_loop_incremental_receiver_design.md](event_loop_incremental_receiver_design.md) specifies the per-message
