@@ -1,0 +1,13 @@
+sequenceDiagram
+    participant C as Context
+    participant O as Outbound SPSC queue
+    participant L as EventLoop
+    participant S as OutboundMessageSender
+    participant X as OutboundMessageSelectorInterface
+
+    C->>O: enqueue accepted opening or call builder(stream_id)
+    L->>O: drain outbound queue
+    O-->>L: outbound builder
+    L->>S: admit(builder)
+    S->>X: admit(builder)
+    Note over X: Opening-call and later-message admission details follow in separate diagrams

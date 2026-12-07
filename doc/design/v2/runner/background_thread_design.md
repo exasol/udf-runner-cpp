@@ -27,18 +27,17 @@ The [Mermaid source](background_thread_ownership.mmd) is the source of truth for
 references. The event loop is the outbound consumer and inbound producer, while Context is the opposite endpoint of
 each queue. The two queues are the cross-thread boundary. The outbound queue is a
 `WaitableQueue<SpscQueue<OutboundMessage>>`;
-its eventfd lets the event loop wait for either outbound work or socket readiness. The inbound queue is Moodycamel's
-unbounded `BlockingReaderWriterQueue<InboundQueueEntry>`. It has dynamically growing storage and adds blocking and
-timed blocking dequeue operations to the non-circular SPSC queue API. The repository's `SpscQueue` alias names the
-nonblocking `ReaderWriterQueue`; the inbound queue uses the blocking counterpart from the same upstream library.
-See the [Moodycamel queue documentation](https://github.com/cameron314/readerwriterqueue#use).
+its eventfd lets the event loop wait for either outbound work or socket readiness. The inbound queue is an
+`InboundQueue` class that owns the blocking queue, inbound message draining, terminal-result classification, and the
+Context-side terminal-result latch. The [InboundQueue design](inbound_queue_design.md) defines this contract and its
+producer/consumer ownership.
 
 `EventLoop` directly uses each `Context`'s allocator pool for inbound message storage. The pool contract, allocator
 interfaces, and message-buffer release ownership are defined in the [allocator pool design](allocator_pool_design.md).
 
-`EventLoop` owns the connected non-blocking socket, frame decoder, receive buffer, pending partial writes, protocol
-connection state, transport deadlines, and both queue instances. It never calls worker code or blocks while publishing
-inbound messages. The unbounded inbound queue grows as needed; its consumer blocks only when it is empty.
+`EventLoop` owns the connected non-blocking socket, transport state, and both queue instances. It never calls worker
+code or blocks while publishing inbound messages. The unbounded inbound queue grows as needed; its consumer blocks
+only when it is empty.
 
 `BackgroundThreadImpl` owns an `EventLoop` and a `Thread` created by `ThreadFactory`. Its task runs the dedicated
 scheduler, which waits on the event loop's descriptors with `LinuxEpoll`, passes readiness events to the loop, and
@@ -72,17 +71,9 @@ scheduler computes its wait timeout from the loop's next deadline, then dispatch
 timer wakeup to the loop. A timer wakeup has no readiness events and lets the loop process expired transport
 deadlines. The scheduler owns waiting and registration refresh, while the loop owns socket and queue behavior.
 
-The loop handles socket readiness using non-blocking operations. It treats `EINTR` as retryable and `EAGAIN` or
-`EWOULDBLOCK` as a return to readiness waiting. It reads arbitrary fragments into the decoder, publishes complete
-verified messages in order, and retains incomplete bytes. It serializes outbound logical messages into frames and
-preserves FIFO order across partial writes. Read and write processing are bounded per cycle so continuous activity in
-one direction does not starve the other. Detailed send credit and stream ordering rules are in
-[context implementation](context_implementation.md#background-credit-and-split-state).
-
-When socket and outbound readiness arrive together, the loop records terminal socket errors first, processes readable
-socket bytes and publishes complete inbound messages, then processes outbound messages and pending writes. It rechecks
-terminal state, the outbound queue, and pending writes before sleeping again. A malformed frame and a terminal
-transport error latch the first `ErrorInfo`, stop ordinary I/O, and notify inbound waiters.
+Socket framing, receive and send ordering, and transport failure handling are specified in the
+[EventLoop design overview](event_loop/event_loop_design_overview.md). The scheduler passes readiness events or timer
+wakeups to the loop and refreshes its registrations from the loop's descriptor snapshot.
 
 ## Dedicated-thread lifecycle
 
@@ -104,8 +95,10 @@ entry distinguishes a terminal result from a protocol message, so no synthetic p
 
 The Context owns protocol shutdown policy. It stops accepting new worker messages, queues the required
 `CloseConnection` message, and calls `request_shutdown(deadline)` with its absolute steady-clock deadline. The event
-loop sends accepted messages in FIFO order, completes the close exchange when possible, and exits when the peer reply
-arrives or the deadline expires. On deadline expiry it stops socket work and releases messages still owned by the
+loop selects accepted messages according to the
+[event-loop policy](event_loop/event_loop_outbound_selector_design.md#closeconnection-barrier), completes the close
+exchange when possible, and exits when the peer reply arrives or the deadline expires. On deadline expiry it stops
+socket work and releases messages still owned by the
 transport. `BackgroundThreadImpl` joins its thread before releasing the event loop, socket, or queue endpoints. A
 terminal socket or protocol failure skips the close exchange and preserves the first failure.
 
@@ -115,20 +108,13 @@ has returned; timed-out shutdown waiting never detaches or destroys a running ta
 
 ## Context-facing interface
 
-The inbound queue carries either a verified message or a background event:
-
-```cpp
-using InboundQueueEntry = std::variant<InboundMessage, BackgroundThreadResult>;
-using InboundQueue = third_party::moodycamel::BlockingReaderWriterQueue<InboundQueueEntry>;
-```
-
-`wait_until()` waits on this queue, using a timed blocking dequeue when the caller supplies a deadline. If it removes an
-inbound message, it stages that message inside `BackgroundThreadImpl` and returns `InboundAvailable`; the next
-`dequeue_inbound_messages()` includes the staged message before draining the remaining available entries. A terminal
-entry is latched and returned as `ShutdownRequested`. `dequeue_inbound_messages()` also recognizes and latches a
-terminal entry if it encounters one while draining, and never exposes that entry as a protocol message. This preserves
-the existing wait-then-drain interface without an inbound notification fd. The non-circular queue grows as needed;
-only its consumer blocks when it is empty.
+`InboundQueue::wait_until()` waits for work or the supplied deadline and reports inbound availability, shutdown, or
+deadline expiry. `InboundQueue::dequeue_messages()` drains verified messages and consumes terminal entries internally.
+The queue latches any observed terminal result and returns it from subsequent waits, so terminal results never appear
+in a protocol message batch. `EventLoop::wait_until()` and `EventLoop::dequeue_inbound_messages()` delegate to these
+Context-side operations; the scheduler publishes messages and terminal results through the queue's producer-side
+operations. See the [InboundQueue design](inbound_queue_design.md) for its wait, drain, and
+latching behavior.
 
 The conceptual Context-facing interface is:
 

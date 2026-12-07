@@ -1,0 +1,24 @@
+sequenceDiagram
+    participant V as Inbound call validation
+    participant L as EventLoop
+    participant S as OutboundMessageSender
+    participant O as OutboundMessageSelector
+    participant A as CallOutboundStateInterface
+    participant Q as RecordBatchSendQueueInterface
+    participant I as Inbound SPSC queue
+    participant C as Context
+
+    V-->>L: valid active-call message(stream_id)
+    Note over L,O: Selector state was registered when OpenCall arrived
+    opt message carries verified peer credit
+        L->>S: add_peer_credit(stream_id, grant)
+        S->>O: add_peer_credit(stream_id, grant)
+        O->>A: add_peer_credit(grant)
+        A->>Q: add_send_budget(grant)
+        Q-->>A: Context allowance
+        A-->>O: Context allowance
+        O-->>S: Context allowance
+        S-->>L: Context allowance
+    end
+    L->>I: publish verified message and any allowance
+    I-->>C: message available

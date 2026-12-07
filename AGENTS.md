@@ -57,7 +57,9 @@ Fixes #123
 
 Every ticket addressed by a PR must also be mentioned in
 [`doc/changes/unreleased.md`](doc/changes/unreleased.md), with the ticket
-number and a concise description under the appropriate section:
+number and one concise summary on a single physical line under the appropriate
+section. Use exactly one changelog bullet per ticket; summarize the ticket-level
+outcome instead of listing individual implementation details:
 
 - `Bug Fixes`
 - `Features / Enhancements`
@@ -66,9 +68,10 @@ number and a concise description under the appropriate section:
 
 For a PR addressing multiple tickets, use the primary ticket in the PR title,
 link every ticket in the PR description, and include every ticket in the
-changelog. Do not omit a changelog entry because a change is documentation-only
-or internal; use the appropriate category. The release tooling consumes the
-unreleased changelog, so update it before the PR is merged.
+changelog, with one separate line for each ticket. Do not omit a changelog entry
+because a change is documentation-only or internal; use the appropriate
+category. The release tooling consumes the unreleased changelog, so update it
+before the PR is merged.
 
 ## Agent working guidelines
 
@@ -78,7 +81,7 @@ unreleased changelog, so update it before the PR is merged.
 - Prefer the existing Poetry, Nox, and Bazel entry points over ad hoc commands.
 - Keep generated files and build output out of commits.
 
-## Tool availability and Lima
+## Tool availability and execution environments
 
 - When Bazel is available on the host but its default cache is not writable,
   keep its caches in the workspace instead of using the VM:
@@ -88,9 +91,16 @@ unreleased changelog, so update it before the PR is merged.
     --repository_cache="$PWD/.bazel-repository-cache" <command>
   ```
 
-- When a required development tool is unavailable on the host, use the
-  repository's `udf-runner-cpp-dev` Lima VM instead of installing a host-wide
-  package.
+- Prefer a required development tool that is already available directly on
+  the host. Do not install host-wide packages just to make a tool available.
+- If a required tool is not directly available, first use a suitable isolated
+  host environment, such as a project virtual environment or a tool-specific
+  ephemeral runner (`uvx`, `pipx`, or `npx` when appropriate).
+- If no suitable isolated host environment is available, use a repository-
+  supported Podman container when it covers the workflow. For v2 builds and
+  tests, follow the [v2 build and test guide](doc/developer_guide/v2/v2_build_and_test.md).
+- Use the repository's `udf-runner-cpp-dev` Lima VM when the required tool or
+  workflow is not covered by the host or a supported Podman container.
 - Start the VM with
   `limactl start ./ext/lima_vm_templates/udf-runner-cpp-dev.yaml` and run
   commands in it with `limactl shell udf-runner-cpp-dev <command>`.

@@ -11,16 +11,10 @@ but that choice remains internal to the allocator.
 
 ## Pool and allocator use
 
-The pool belongs to one `Context` and is not shared between contexts. The `EventLoop` directly acquires an allocator
-from the pool; `BackgroundThreadImpl` only owns and schedules the loop and does not use the pool itself.
-
-When the event loop begins receiving a message, it acquires one allocator for that message. It uses that allocator for
-every buffer belonging to the message, including messages with multiple buffers, and does not reuse it for another
-message. Once the event loop verifies and publishes the message, each buffer's release action transfers with the
-message.
-
-The inbound `BlockingReaderWriterQueue` only stores and transfers completed message entries. It does not use the
-allocator pool or allocate message buffers.
+The pool belongs to one `Context` and is not shared between contexts. `EventLoop` acquires one allocator for each
+inbound message and uses that allocator for the frame body and every inline buffer belonging to the message. It does
+not reuse an allocator for another message. After message reception completes, the EventLoop preserves the allocator's
+lifetime for any buffers that still depend on it.
 
 ## Allocator interfaces and buffer release
 
@@ -30,16 +24,20 @@ An allocator implements two interfaces with separate roles:
 - Arrow's `arrow::MemoryPool` serves Arrow allocations. An Arrow `RecordBatch` may retain or use this interface when
   its ownership requires it.
 
-Non-RecordBatch buffer owners use only `MessageBufferReleaser`; they do not expose or retain the Arrow memory-pool
-interface. `MessageBufferReleaser::Free` has the same signature as `arrow::MemoryPool::Free`, so one `Allocator::Free`
-override satisfies both interfaces.
+The frame body and inbound inline data use allocations from that message's `Allocator`. The frame is held by a custom
+deleter that calls `MessageBufferReleaser::Free` with its address, allocated size, and alignment. That deleter always
+retains a `std::shared_ptr<MessageBufferReleaser>` to the allocator, including when its lifetime is global, so the
+frame allocation can be released through the allocator. Inline data uses Arrow pool buffers. Each pool buffer keeps a
+non-owning `arrow::MemoryPool*` for deallocation and calls `Free` with its address, allocated size, and alignment when
+destroyed. `MessageBufferReleaser::Free` and `arrow::MemoryPool::Free` have the same signature, so `Allocator::Free`
+satisfies both interfaces.
 
-Every non-RecordBatch buffer release action calls `Free` with the buffer address, allocated size, and alignment. The
-pool reports whether its allocators have global lifetime:
+The pool reports whether its allocators have global lifetime:
 
-- For a global-lifetime allocator, the release action carries a non-owning `MessageBufferReleaser` reference. The
-  pool's lifetime guarantee keeps that reference valid, and the message does not own the allocator.
-- Otherwise, the release action retains a `std::shared_ptr<MessageBufferReleaser>` until after `Free` returns.
+- For a global-lifetime allocator, the EventLoop may omit a shared releaser for Arrow pool buffers; the pool's lifetime
+  guarantee keeps their non-owning pool pointers valid. The frame deleter still keeps a shared releaser to call `Free`.
+- Otherwise, the EventLoop retains a shared releaser until after the last Arrow pool buffer using that allocator is
+  destroyed. The frame deleter independently retains its shared releaser until frame storage is released.
 
 The conceptual C++ contracts are:
 
@@ -67,5 +65,5 @@ public:
 ```
 
 Allocation and Arrow memory-pool operations remain available through `arrow::MemoryPool`. An Arrow `RecordBatch` may
-retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. Ordinary message-buffer
-owners carry no `arrow::MemoryPool` handle.
+retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. The frame deleter and the
+EventLoop's ownership of Arrow pool buffers keep the releaser alive for the cleanup operations each allocation needs.

@@ -1,0 +1,30 @@
+sequenceDiagram
+    participant S as OutboundMessageSelector
+    participant Z as Stream-0 control FIFO
+    participant R as SendReadyCallQueue
+    participant A as CallOutboundStateInterface
+    participant Q as RecordBatchSendQueueInterface
+
+    S->>Z: check front control
+    alt eligible stream-0 control
+        Z-->>S: ControlMessage
+    else no eligible stream-0 control
+        S->>R: pop_ready_call()
+        R-->>S: stream_id
+        loop inspect each call that was ready at selection start
+            S->>A: has_candidate()
+            A-->>S: candidate or blocked
+            opt candidate is available
+                S->>A: next_message()
+                opt next message is a batch slice
+                    A->>Q: dequeue_slice(max_record_batch_slice_bytes_)
+                    Q-->>A: row-aligned slice or blocked
+                end
+                A-->>S: CallMessage, RecordBatchSlice, or none
+                opt call remains ready
+                    S->>R: requeue stream_id at tail
+                end
+            end
+        end
+    end
+    Note over S,Q: CloseConnection waits for outstanding call work. Call states select pending controls before batch slices and use their configured limit.

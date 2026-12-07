@@ -1,0 +1,18 @@
+flowchart LR
+    C[Context] --> O[Outbound SPSC queue]
+    O --> L[EventLoop]
+    L --> G
+    subgraph G[OutboundMessageSender]
+        C[Sender coordination] --> S[OutboundMessageSelectorInterface]
+        C --> E[WireMessageEncoderInterface]
+        W[WireMessageEncoder] -. implements .-> E
+        S --> Z[Stream-0 control FIFO]
+        Z --> S
+        S <--> A[CallOutboundStateInterface]
+        E --> V[EncodedTransmission]
+        V --> F[ActiveTransmissionFactoryInterface]
+        P[SocketActiveTransmissionFactory] -. implements .-> F
+        F --> T[ActiveTransmissionInterface]
+    end
+    L -. borrowed Socket .-> P
+    T --> X[Socket]

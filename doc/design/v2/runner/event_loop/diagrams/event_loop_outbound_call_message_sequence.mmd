@@ -1,0 +1,16 @@
+sequenceDiagram
+    participant X as OutboundMessageSelector
+    participant A as CallOutboundStateInterface
+    participant Q as RecordBatchSendQueueInterface
+    participant R as SendReadyCallQueue
+
+    X->>X: admit(Call::send builder(stream_id))
+    alt call state is registered
+        X->>A: admit(call builder)
+        opt message has a record batch
+            A->>Q: enqueue_batch(wrapper, bytes, consumed)
+        end
+        X->>R: mark_ready(stream_id) if candidate
+    else call state was retired
+        X-->>X: discard builder without recreating call state
+    end

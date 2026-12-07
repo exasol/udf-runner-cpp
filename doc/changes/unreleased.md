@@ -37,6 +37,7 @@ n/a
 
 ## Internal
 
+- #160: Documented v2 EventLoop ownership and specified InboundQueue terminal-result handling in its own design.
 - #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind

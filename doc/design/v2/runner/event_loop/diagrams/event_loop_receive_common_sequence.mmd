@@ -1,0 +1,50 @@
+sequenceDiagram
+    participant L as EventLoop
+    participant M as InboundMessageReceiver
+    participant F as IncrementalReceiverFactory
+    participant P as AllocatorPool
+    participant R as IncrementalReceiver
+    participant V as Inbound call validation
+
+    Note over L,R: Factory, reader, decoder, and validation exceptions unwind to the EventLoop inbound boundary
+
+    loop receive messages until WouldBlock or terminal result
+        L->>M: receive_next(socket)
+        opt no reader is active for the next message
+            M->>F: create reader
+            F->>P: acquire allocator and lifetime policy
+            P-->>F: message allocator lease
+            F-->>M: IncrementalReceiver with lease
+        end
+        M->>R: receive_next(socket)
+        alt WouldBlock
+            R-->>M: WouldBlock
+            Note over M,R: Retain this reader and resume it on the next readable dispatch
+            M-->>L: WouldBlock
+        else MessageReady
+            R-->>M: MessageReady(InboundMessage)
+            M->>M: drop completed reader
+            M-->>L: MessageReady(InboundMessage)
+            L->>V: validate stream ID and call ordering
+            alt invalid stream or message order
+                V-->>L: throw ProtocolError
+                L->>L: convert exception to ErrorInfo and store first error
+            else valid inbound call message
+                V-->>L: validated inbound call message
+                Note over L,V: Message-specific effects are shown in the following call sequences
+            else valid CloseConnection
+                V-->>L: validated CloseConnection
+                L->>L: mark peer connection closed and publish message
+            end
+        else PeerClosed
+            R-->>M: PeerClosed
+            M->>M: drop reader
+            M-->>L: PeerClosed
+            L->>L: handle peer EOF
+        else receive, decode, or allocation throws
+            R-->>M: propagate exception
+            M->>M: drop reader and partial buffers
+            M-->>L: propagate exception
+            L->>L: convert exception to ErrorInfo and store first error
+        end
+    end

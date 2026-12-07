@@ -1,0 +1,32 @@
+sequenceDiagram
+    participant M as InboundMessageReceiver
+    participant R as IncrementalReceiver
+    participant H as IncrementalBufferReadersFactory
+    participant F as IncrementalFrameReader
+    participant B as IncrementalInlineBufferReader
+
+    Note over R,H: IncrementalReceiver delegates each read phase to the factory-created reader
+    Note over M,R: InboundMessageReceiver retains the same IncrementalReceiver across WouldBlock
+    M->>R: receive_next(socket)
+    R->>H: create_frame_reader()
+    H-->>R: IncrementalFrameReader
+    R->>F: read_next(socket)
+    alt WouldBlock
+        F-->>R: WouldBlock
+        R-->>M: WouldBlock
+    else PeerClosed
+        F-->>R: PeerClosed
+        R-->>M: PeerClosed
+    else frame complete
+        F-->>R: DecodedFramePlan
+        R->>H: create_inline_buffer_reader(plan)
+        H-->>R: IncrementalInlineBufferReader
+        R->>B: read_next(socket)
+        alt WouldBlock
+            B-->>R: WouldBlock
+            R-->>M: WouldBlock
+        else message complete
+            B-->>R: InboundMessage
+            R-->>M: MessageReady(InboundMessage)
+        end
+    end

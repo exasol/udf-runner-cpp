@@ -1,0 +1,15 @@
+sequenceDiagram
+    participant X as OutboundMessageSelector
+    participant F as CallOutboundStateFactory
+    participant A as CallOutboundStateInterface
+    participant Q as RecordBatchSendQueueInterface
+    participant R as SendReadyCallQueue
+
+    X->>X: register call(stream_id)
+    X->>F: create(stream_id, max_record_batch_slice_bytes)
+    F-->>X: CallOutboundStateInterface
+    X->>A: admit(opening builder)
+    opt opening message has a record batch
+        A->>Q: enqueue_batch(wrapper, bytes, consumed)
+    end
+    X->>R: mark_ready(stream_id) if candidate
