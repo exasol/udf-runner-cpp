@@ -23,10 +23,12 @@ public:
     RecordBatchWrapper& operator=(RecordBatchWrapper&& other) noexcept;
     ~RecordBatchWrapper() = default;
 
+    /// The wrapper must not be destroyed while the returned reference is in use.
     [[nodiscard]] const arrow::RecordBatch& record_batch() const noexcept
     {
         return *batch_;
     }
+    /// Can only be used when the batch uses Arrow's global default memory pool.
     [[nodiscard]] arrow::Result<std::shared_ptr<arrow::RecordBatch>> shared_record_batch() const;
 
 private:
