@@ -7,12 +7,11 @@ replaces the direct `std::cerr` logging stub with a provider that accepts
 concurrent stream-style producer calls, preserves complete records, filters
 records before they reach output, and writes accepted records asynchronously.
 
-The design preserves the `LoggingProviderIf` severity accessors. A component
-receives a group-specific logging instance and continues to write through its
-`std::ostream&` references, for example:
+The design preserves the `LoggingProviderIf` severity accessors. Components
+write through the one provider's `std::ostream&` references, for example:
 
 ```cpp
-logging_instance.debug() << "received frame " << frame_id << '\n';
+logging_provider.debug() << "received frame " << frame_id << '\n';
 ```
 
 The provider is a runner implementation facility. It does not change protocol
@@ -29,45 +28,38 @@ value selects level `1`.
 The lazy helpers in `utils/log_utils.h` continue to use the existing
 `is*Enabled()` checks, so disabled lazy messages do not construct their text.
 
-The runner composition root owns one `LoggingProvider` logging service. It
-creates group-specific `LoggingInstance` objects, which implement
-`LoggingProviderIf`. An instance's immutable group is attached to every record
-it emits. The group is not a stream manipulator and is not part of
-`LoggingProviderIf`.
+The runner composition root owns one `LoggingProvider` logging service. Groups,
+group prefixes, and group filtering are deliberately outside this ticket's
+scope. They can be introduced in a later design without changing the severity
+accessor interface.
 
 ## Components and ownership
 
 ![Logging record flow](logging_record_flow.svg)
 
 One `LoggingProvider` creates one shared `LogState` and one writer thread for
-the process. `LogState` is the shared home for the filter and unbounded
-`BlockingMpmcQueue<LogItem>`. Creating a `LoggingInstance` for `protocol`,
-`socket`, or another group does not create another queue or another thread.
-
-The root provider creates a `LoggingInstance` for each component group. The
-instance stores only its group and a shared reference to `LogState`, then is
-passed to existing code as a `LoggingProviderIf&`. The root provider must
-outlive all instances that it created.
+the process. `LogState` is the shared home for the severity filter and
+unbounded `BlockingMpmcQueue<LogItem>`. There are no per-component logging
+objects, queues, or writer threads.
 
 Each producer thread has its own stream and buffer. When a thread first calls,
-for example, `protocol->debug()`,
-`thread_local_stream(state, "protocol", severity)` creates that pair and
-retains it in a cache local to that thread. A later `debug()` call on the same
-instance and thread returns the same stream. Another thread gets a separate
-stream and buffer, so the two threads never write into the same pending text.
-The cache key includes the shared state, group, and severity.
+for example, `logging_provider.debug()`,
+`thread_local_stream(state, severity)` creates that pair and retains it in a
+cache local to that thread. A later `debug()` call on the same thread returns
+the same stream. Another thread gets a separate stream and buffer, so the two
+threads never write into the same pending text. The cache key includes the
+shared state and severity.
 
-The root provider, writer thread, every instance, and every live stream buffer
-share ownership of `LogState`. Thus the filter and queue stay alive for as long
-as a live buffer needs them. The cache identifies the state by shared ownership
-rather than only its memory address, preventing a later provider from
-accidentally reusing an old cache entry.
+The provider, writer thread, and every live stream buffer share ownership of
+`LogState`. Thus the filter and queue stay alive for as long as a live buffer
+needs them. The cache identifies the state by shared ownership rather than only
+its memory address, preventing a later provider from accidentally reusing an
+old cache entry.
 
 Producer buffers place complete `LogRecord` objects in the queue. During
 shutdown, the root provider places a `Stop{accepted_records}` wake item in it.
-Each record contains its severity, group, and text. The writer thread is the
-queue's only consumer and writes one complete rendered record to `std::cerr` at
-a time.
+Each record contains its severity and text. The writer thread is the queue's
+only consumer and writes one complete rendered record to `std::cerr` at a time.
 
 ```cpp
 enum class Severity { kError, kWarning, kNotice, kDebug, kVerbose };
@@ -75,7 +67,6 @@ enum class LogPhase { kOpen, kClosed };
 
 struct LogRecord {
     Severity severity;
-    std::string group;
     std::string text;
 };
 
@@ -91,20 +82,11 @@ struct LogState {
     void end_commit();
 };
 
-class LoggingProvider final {
+class LoggingProvider final : public LoggingProviderIf {
 public:
     explicit LoggingProvider(LogFilter filter = default_filter());
-    ~LoggingProvider();
+    ~LoggingProvider() override;
 
-    [[nodiscard]] std::unique_ptr<LoggingProviderIf> create_instance(std::string group);
-    void set_filter(LogFilter filter);
-
-private:
-    std::shared_ptr<LogState> state_;
-};
-
-class LoggingInstance final : public LoggingProviderIf {
-public:
     std::ostream& error() override;
     std::ostream& warning() override;
     std::ostream& notice() override;
@@ -113,28 +95,25 @@ public:
     [[nodiscard]] bool isNoticeEnabled() const override;
     [[nodiscard]] bool isDebugEnabled() const override;
     [[nodiscard]] bool isVerboseEnabled() const override;
+    void set_filter(LogFilter filter);
 
 private:
     std::shared_ptr<LogState> state_;
-    std::string group_;
 };
 ```
 
-For example, a production composition root creates the service once and hands
-instances to individual components:
+For example, a production composition root creates the service once and passes
+it directly to components that require `LoggingProviderIf`:
 
 ```cpp
 LoggingProvider logging;
-auto protocol_logging = logging.create_instance("protocol");
-auto socket_logging = logging.create_instance("socket");
-
-CallerThreadSocketConnectionAcceptor acceptor(*socket_logging);
-protocol_logging->debug() << "received frame " << frame_id << '\n';
+CallerThreadSocketConnectionAcceptor acceptor(logging);
+logging.debug() << "received frame " << frame_id << '\n';
 ```
 
 The sketch omits only internal variant and cache types; it shows the ownership
-contract. `LoggingProvider` and `LoggingInstance` are non-copyable and
-non-movable.
+contract. `LoggingProvider` remains non-copyable and non-movable through its
+existing interface base.
 
 ## Record construction
 
@@ -153,9 +132,7 @@ that pending text. Destruction of a thread-local cache entry commits any
 pending text so that a thread does not silently abandon it during normal
 thread-local cleanup. An empty pending buffer does not create a record.
 
-Record boundaries reset only the pending text for that stream. They do not
-reset or alter the instance group: every record from the `protocol` instance
-has group `protocol`.
+Record boundaries reset only the pending text for that stream.
 
 ```cpp
 bool QueueStreamBuf::commit_record()
@@ -168,8 +145,8 @@ bool QueueStreamBuf::commit_record()
     const auto finish = std::scope_exit([&] { state_->end_commit(); });
 
     const auto filter = state_->filter.load();
-    if (filter->allows(severity_, group_)) {
-        LogRecord record{severity_, group_, std::move(pending_)};
+    if (filter->allows(severity_)) {
+        LogRecord record{severity_, std::move(pending_)};
         if (!state_->queue.enqueue(std::move(record))) {
             return false;
         }
@@ -190,34 +167,26 @@ bookkeeping.
 
 ## Filters
 
-`LogFilter` is immutable after publication. It contains a severity mask and an
-enabled-group set. Producers atomically load its shared immutable snapshot at
+`LogFilter` is immutable after publication. It contains only an enabled
+severity mask. Producers atomically load its shared immutable snapshot at
 record commit time, so they do not acquire a mutex shared with other producers
 or the writer.
 
-`allows(severity, group)` first requires an enabled severity and then applies
-the group rule:
-
-- An empty enabled-group set permits every group, including the empty
-  (ungrouped) group.
-- A non-empty enabled-group set permits only exact members; it therefore
-  excludes the empty group unless the empty string is explicitly present.
+`allows(severity)` returns whether the record's severity is enabled. The
+provider's `isNoticeEnabled()`, `isDebugEnabled()`, and `isVerboseEnabled()`
+use this same severity-only filter. Consequently, the existing lazy helpers
+remain correct: if one reports that a severity is disabled, constructing that
+message is unnecessary.
 
 ### Configuration
 
-The root provider reads its initial filter once during construction. The
-existing `UDF_LOG_LEVEL` environment variable selects the enabled severity
-range. `UDF_LOG_GROUPS` selects groups: when it is unset or empty, all groups
-(including the empty group) are enabled; otherwise it is a comma-separated
-allowlist of exact group names, for example `protocol,socket`. Whitespace
-around a name is ignored. An empty item, such as in `protocol,,socket`, is
-invalid configuration and selects the default all-groups behavior.
+The provider reads its initial filter once during construction. The existing
+`UDF_LOG_LEVEL` environment variable selects the enabled severity range.
 
 There is no logging configuration file and no automatic configuration reload.
 A composition root or test that already has configuration in another form may
 instead pass a fully constructed `LogFilter` to `LoggingProvider`. It may later
-apply a replacement filter with `set_filter()`. Each replacement is shared by
-every `LoggingInstance` created by the provider.
+apply a replacement filter with `set_filter()`.
 
 The provider evaluates this predicate before queue insertion. Disabled records
 consume neither queue capacity/memory nor writer time. Filter updates create
@@ -228,10 +197,9 @@ either side of a concurrent update but never a partially modified filter.
 ## Rendering and writer lifecycle
 
 The writer renders levels using uppercase labels: `ERROR`, `WARNING`,
-`NOTICE`, `DEBUG`, and `VERBOSE`. A grouped debug record has the form
-`[DEBUG][protocol] message`; the existing source and thread information follows
-the tags according to the logging utility's formatting rules. An empty group is
-rendered as an ungrouped record rather than as a fabricated group.
+`NOTICE`, `DEBUG`, and `VERBOSE`. A debug record has the form
+`[DEBUG] message`; the existing source and thread information follows the tag
+according to the logging utility's formatting rules.
 
 The writer blocks waiting for queue items and writes each accepted `LogRecord`.
 The underlying MPMC queue does not establish one global ordering across
@@ -257,7 +225,7 @@ sequenceDiagram
 
     P->>B: debug() << "frame 7\\n"
     B->>B: append and find newline
-    B->>F: load snapshot and allows(DEBUG, "protocol")
+    B->>F: load snapshot and allows(DEBUG)
     alt record enabled
         B->>Q: enqueue complete LogRecord
         Q->>W: dequeue record
@@ -272,13 +240,11 @@ sequenceDiagram
 
 ![Logging shutdown sequence](logging_shutdown.svg)
 
-Root-provider destruction is a coordinated, two-phase operation. Its
-caller-side precondition is that every `LoggingInstance` created by the root
-has been destroyed and all callers have stopped using streams obtained from
-those instances. In particular, a caller does not retain a stream reference and
-write to it concurrently with, or after, root-provider destruction. The
-provider does not make that invalid lifetime pattern safe by locking every
-producer write.
+Provider destruction is a coordinated, two-phase operation. Its caller-side
+precondition is that all callers have stopped using streams obtained from the
+provider. In particular, a caller does not retain a stream reference and write
+to it concurrently with, or after, provider destruction. The provider does not
+make that invalid lifetime pattern safe by locking every producer write.
 
 The provider performs shutdown in this order:
 
@@ -291,8 +257,20 @@ The provider performs shutdown in this order:
    takes its final count.
 3. It reads `accepted_records` and enqueues `Stop{accepted_records}`. The stop
    item wakes the writer; it is not an ordering barrier. If this enqueue fails,
-   destruction terminates rather than silently losing the shutdown signal and
-   blocking forever.
+   the destructor performs the following non-returning failure path:
+
+   ```cpp
+   static constexpr char message[] =
+       "fatal: logging shutdown signal could not be enqueued\n";
+   std::fwrite(message, 1, sizeof(message) - 1, stderr); // best effort
+   std::fflush(stderr);                                  // best effort
+   std::terminate();
+   ```
+
+   The diagnostic has static storage and the logging code performs no dynamic
+   allocation on this path. Neither a failed write nor a failed flush prevents
+   `std::terminate()`. The destructor neither throws nor waits for the writer
+   after the failed stop enqueue, and it does not return.
 4. The writer exits only after it has rendered the count carried by the stop
    item. It continues consuming records even if it dequeues the stop item
    before another record from a concurrent producer.
@@ -342,16 +320,16 @@ bounded/backpressure policy.
 Tests cover the following observable behavior:
 
 - concurrent producer threads generate complete, non-interleaved records with
-  their original level and group;
+  their original level;
 - bulk writes, multiple newlines, `flush()`, and `std::endl` establish the
   specified boundaries, while unterminated text remains pending until a commit
   or thread-local cleanup while the provider remains open;
-- group and severity filtering occurs before enqueue, including the empty and
-  non-empty group-allowlist cases;
+- severity filtering occurs before enqueue, and the `is*Enabled()` methods
+  agree with that filter;
 - an `enqueue()` allocation failure makes the affected stream fail and is never
   counted or treated as an intentional dropped record;
-- `UDF_LOG_LEVEL` and `UDF_LOG_GROUPS` parsing, lazy logging, and release-build
-  verbose suppression retain their specified behavior;
+- `UDF_LOG_LEVEL` parsing, lazy logging, and release-build verbose suppression
+  retain their specified behavior;
 - shutdown accepts no later records, drains every already accepted record even
   when the queue dequeues its stop item out of producer order, and joins the
   writer; pending text cleaned up after shutdown starts is discarded; and

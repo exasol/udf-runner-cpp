@@ -7,8 +7,7 @@ flowchart LR
     Q --> W[Single writer thread]
     W --> E[stderr]
     L[LoggingProvider] --> ST[shared LogState]
-    L --> I[LoggingInstance<br/>group protocol]
-    I --> S
+    L --> S
     ST --> B
     ST --> Q
     ST --> W
