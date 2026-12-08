@@ -49,25 +49,26 @@ jobs:
      fail-fast: false
      matrix:
         bazel: ["8.9.0", "9.3.3"]
-        include:
-          - test: "//exaudflib/test:exaudflib-test"
-            name: "exaudflib"
-          - test: "//script_options_parser/ctpg/test:script-options-ctpg-parser-test"
-            name: "script_options_parser_ctpg"
-          - test: "//script_options_parser/legacy/test:script-options-legacy-parser-test"
-            name: "script_options_parser_legacy"
-          - test: "--run_under='valgrind --leak-check=yes' --config=valgrind //exaudflib/test:exaudflib-test"
-            name: "exaudflib_with_valgrind"
-          - test: "--run_under='valgrind --leak-check=yes' --config=valgrind //script_options_parser/ctpg/test:script-options-ctpg-parser-test"
-            name: "script_options_parser_ctpg_with_valgrind"
-          - test: "--run_under='valgrind --leak-check=yes' --config=valgrind //script_options_parser/legacy/test:script-options-legacy-parser-test"
-            name: "script_options_parser_legacy_with_valgrind"
-          - test: "--config=asan //exaudflib/test:exaudflib-test"
-            name: "exaudflib_with_asan"
-          - test: "--config=asan //script_options_parser/ctpg/test:script-options-ctpg-parser-test"
-            name: "script_options_parser_ctpg_with_asan"
-          - test: "--config=asan //script_options_parser/legacy/test:script-options-legacy-parser-test"
-            name: "script_options_parser_legacy_with_asan"
+        test:
+          - name: "exaudflib"
+            command: "//exaudflib/test:exaudflib-test"
+          - name: "script_options_parser_ctpg"
+            command: "//script_options_parser/ctpg/test:script-options-ctpg-parser-test"
+          - name: "script_options_parser_legacy"
+            command: "//script_options_parser/legacy/test:script-options-legacy-parser-test"
+          - name: "exaudflib_with_valgrind"
+            command: "--run_under='valgrind --leak-check=yes' --config=valgrind //exaudflib/test:exaudflib-test"
+          - name: "script_options_parser_ctpg_with_valgrind"
+            command: "--run_under='valgrind --leak-check=yes' --config=valgrind //script_options_parser/ctpg/test:script-options-ctpg-parser-test"
+          - name: "script_options_parser_legacy_with_valgrind"
+            command: "--run_under='valgrind --leak-check=yes' --config=valgrind //script_options_parser/legacy/test:script-options-legacy-parser-test"
+          - name: "exaudflib_with_asan"
+            command: "--config=asan //exaudflib/test:exaudflib-test"
+          - name: "script_options_parser_ctpg_with_asan"
+            command: "--config=asan //script_options_parser/ctpg/test:script-options-ctpg-parser-test"
+          - name: "script_options_parser_legacy_with_asan"
+            command: "--config=asan //script_options_parser/legacy/test:script-options-legacy-parser-test"
+    name: tests (${{ matrix.test.name }}, Bazel ${{ matrix.bazel }})
     env:
       USE_BAZEL_VERSION: ${{ matrix.bazel }}
     steps:
@@ -81,9 +82,10 @@ jobs:
       - uses: bazel-contrib/setup-bazel@104e3eea9447cdaa4b00d0fb46191a3985d26ab3 # 0.19.1
         with:
           bazelisk-cache: true
+          output-base: ${{ runner.temp }}/bazel-output
       - name: Run tests
         run: |
-          bazel test ${{ matrix.test }}
+          bazel test ${{ matrix.test.command }}
         working-directory: ./udf-runner-cpp/v1/base
         env:
           OPENSSL_LIBRARY_PREFIX: "/usr/lib/x86_64-linux-gnu"
@@ -92,7 +94,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
-          name: "${{ matrix.name }}-bazel-${{ matrix.bazel }}"
-          path: /home/runner/.cache/bazel/_bazel_runner/*/execroot/_main/bazel-out/k8-dbg/testlogs/**/test.log
+          name: "${{ matrix.test.name }}-bazel-${{ matrix.bazel }}"
+          path: ${{ runner.temp }}/bazel-output/execroot/**/bazel-out/**/testlogs/**/*.log
 
 
