@@ -48,14 +48,14 @@ attaches a releaser to an exported array only after export succeeds.
 `RecordBatchWrapper` stores a `std::shared_ptr<arrow::RecordBatch>` and the same
 optional retained releaser. It destroys the batch before dropping the releaser,
 including during move assignment. `record_batch()` returns a borrowed
-`const arrow::RecordBatch&` suitable for `arrow::ExportRecordBatch`.
+`const arrow::RecordBatch&` for non-shared access to the data. This means the record batch acquired this way is only valid as long the `RecordBatchWrapper` is alive.
 The stored batch is non-null while the wrapper holds a value. When a dedicated
 allocator is retained, construction transfers the sole batch owner into the
 wrapper; no external shared copy may outlive it.
 `shared_record_batch()` returns a shared pointer only when the retained releaser
 is null; otherwise it returns an `arrow::Status::Invalid` error because a shared
-batch could outlive its dedicated allocator. Callers do not retain columns,
-buffers, or other views of a pool-backed batch beyond the wrapper's lifetime.
+batch could outlive its dedicated allocator. 
+Callers to `record_batch()`  do not retain columns,
 Arrow memory-pool operations remain inside the opt-in bridge. Arrow C++ buffers
 allocated through [`arrow::AllocateBuffer`](https://arrow.apache.org/docs/cpp/api/memory.html#_CPPv414AllocateBufferK7int64_tP10MemoryPool)
 use a [`PoolBuffer` that stores a non-owning `arrow::MemoryPool*`](https://github.com/apache/arrow/blob/77a3a4aaa68c38bcf5ed692ce3fdae99e4a834ac/cpp/src/arrow/memory_pool.cc#L909)
