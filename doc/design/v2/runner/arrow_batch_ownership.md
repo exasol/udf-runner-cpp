@@ -56,9 +56,14 @@ wrapper; no external shared copy may outlive it.
 is null; otherwise it returns an `arrow::Status::Invalid` error because a shared
 batch could outlive its dedicated allocator. Callers do not retain columns,
 buffers, or other views of a pool-backed batch beyond the wrapper's lifetime.
-Arrow memory-pool operations remain inside the opt-in bridge. Arrow C++ objects
-may retain `std::shared_ptr<arrow::MemoryPool>` separately when their ownership
-requires it, as specified in the allocator pool design.
+Arrow memory-pool operations remain inside the opt-in bridge. Arrow C++ buffers
+allocated through [`arrow::AllocateBuffer`](https://arrow.apache.org/docs/cpp/api/memory.html#_CPPv414AllocateBufferK7int64_tP10MemoryPool)
+use a [`PoolBuffer` that stores a non-owning `arrow::MemoryPool*`](https://github.com/apache/arrow/blob/77a3a4aaa68c38bcf5ed692ce3fdae99e4a834ac/cpp/src/arrow/memory_pool.cc#L909)
+and calls its `Free` method when destroyed. The
+[`AllocateBuffer` implementation](https://github.com/apache/arrow/blob/446167169a0dc547e00e1bc29f417a40c0ca267a/cpp/src/arrow/memory_pool.cc#L1013)
+passes the pool pointer to `PoolBuffer`. The Arrow C++ batch and its buffers do
+not own the pool, so the wrapper retains the releaser until after they are
+destroyed.
 
 ```mermaid
 flowchart LR
