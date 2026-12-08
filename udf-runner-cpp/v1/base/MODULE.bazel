@@ -4,7 +4,7 @@ bazel_dep(name = "rules_java", version = "9.1.0")
 bazel_dep(name = "rules_python", version = "1.7.0")
 
 bazel_dep(name = "bazel_skylib", version = "1.7.1")
-bazel_dep(name = "googletest", version = "1.15.0")
+bazel_dep(name = "googletest", version = "1.17.0.bcr.2")
 
 zmq_local_repository = use_repo_rule("@exaudfclient_base//:zmq_repository.bzl", "zmq_local_repository")
 zmq_local_repository(name = "zmq")
