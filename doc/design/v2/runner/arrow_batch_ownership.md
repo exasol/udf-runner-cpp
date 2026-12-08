@@ -2,8 +2,6 @@
 
 ## Purpose and boundary
 
-This design addresses [issue #117](https://github.com/exasol/udf-runner-cpp/issues/117).
-
 `ArrowArrayWrapper` and `RecordBatchWrapper` keep the allocator used for Arrow
 buffers alive until those buffers can be released. Both are move-only.
 `ArrowArrayWrapper` owns the Arrow C Data Interface representation;
@@ -26,14 +24,8 @@ sequencing follows the [data-stream protocol](../protocol/low_level/data_stream.
 ## Ownership contract
 
 `ArrowArrayWrapper` stores `ArrowArray` by value and an optional
-`std::shared_ptr<MessageBufferReleaser>`. The project-owned
-[`MessageBufferReleaser` interface](allocator_pool_design.md#allocator-interfaces-and-buffer-release)
-keeps a non-global allocator alive. The wrapper does not call
-`MessageBufferReleaser::Free`; its use of this pointer is limited to retaining
-the allocator until the array is released. For a live array, a null shared
-pointer is valid only for a global-lifetime allocator, whose lifetime the pool
-guarantees independently. The wrapper exposes no `arrow::MemoryPool` handle or
-Arrow C++ header.
+`std::shared_ptr<MessageBufferReleaser>`. The wrapper exposes no
+`arrow::MemoryPool` handle or Arrow C++ header.
 
 `ArrowArrayWrapper` calls `array_.release(&array_)` whenever the callback is
 present, even when `releaser_` is empty for a global-lifetime allocator. It
@@ -56,14 +48,6 @@ wrapper; no external shared copy may outlive it.
 is null; otherwise it returns an `arrow::Status::Invalid` error because a shared
 batch could outlive its dedicated allocator.
 Callers to `record_batch()`  do not retain columns, buffers, or other views of a pool-backed batch beyond the wrapper's lifetime.
-Arrow memory-pool operations remain inside the opt-in bridge. Arrow C++ buffers
-allocated through [`arrow::AllocateBuffer`](https://arrow.apache.org/docs/cpp/api/memory.html#_CPPv414AllocateBufferK7int64_tP10MemoryPool)
-use a [`PoolBuffer` that stores a non-owning `arrow::MemoryPool*`](https://github.com/apache/arrow/blob/77a3a4aaa68c38bcf5ed692ce3fdae99e4a834ac/cpp/src/arrow/memory_pool.cc#L909)
-and calls its `Free` method when destroyed. The
-[`AllocateBuffer` implementation](https://github.com/apache/arrow/blob/446167169a0dc547e00e1bc29f417a40c0ca267a/cpp/src/arrow/memory_pool.cc#L1013)
-passes the pool pointer to `PoolBuffer`. The Arrow C++ batch and its buffers do
-not own the pool, so the wrapper retains the releaser until after they are
-destroyed.
 
 ```mermaid
 flowchart LR
@@ -138,6 +122,24 @@ arrow::Result<RecordBatchWrapper> import_record_batch(
 
 } // namespace exasol::udf::v2::arrow_bridge
 ```
+
+## Memory-pool lifetime
+
+The project-owned
+[`MessageBufferReleaser` interface](allocator_pool_design.md#allocator-interfaces-and-buffer-release)
+keeps a non-global allocator alive. `ArrowArrayWrapper` does not call
+`MessageBufferReleaser::Free`; it retains the allocator until the array is
+released. For a live array, a null releaser is valid only for a global-lifetime
+allocator, whose lifetime the pool guarantees independently.
+
+Arrow memory-pool operations remain inside the opt-in bridge. Arrow C++ buffers
+allocated through [`arrow::AllocateBuffer`](https://arrow.apache.org/docs/cpp/api/memory.html#_CPPv414AllocateBufferK7int64_tP10MemoryPool)
+use a [`PoolBuffer` that stores a non-owning `arrow::MemoryPool*`](https://github.com/apache/arrow/blob/77a3a4aaa68c38bcf5ed692ce3fdae99e4a834ac/cpp/src/arrow/memory_pool.cc#L909)
+and calls its `Free` method when destroyed. The
+[`AllocateBuffer` implementation](https://github.com/apache/arrow/blob/446167169a0dc547e00e1bc29f417a40c0ca267a/cpp/src/arrow/memory_pool.cc#L1013)
+passes the pool pointer to `PoolBuffer`. The Arrow C++ batch and its buffers do
+not own the pool, so `RecordBatchWrapper` retains the releaser until after they
+are destroyed.
 
 ## Conversion and failure
 
