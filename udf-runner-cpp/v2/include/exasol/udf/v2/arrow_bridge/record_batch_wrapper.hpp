@@ -28,7 +28,7 @@ public:
     {
         return *batch_;
     }
-    /// Can only be used when the batch uses Arrow's global default memory pool.
+    /// Can only be used when the batch uses a memory pool with global lifetime.
     [[nodiscard]] arrow::Result<std::shared_ptr<arrow::RecordBatch>> shared_record_batch() const;
 
 private:
