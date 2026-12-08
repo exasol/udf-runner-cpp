@@ -1,0 +1,21 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "test_common",
+    visibility = [
+        "//test/interface:__pkg__",
+        "//test/internal:__pkg__",
+    ],
+    hdrs = [
+        "arrow_test_utils.hpp",
+        "protocol_test_utils.hpp",
+        "interface_mocks.hpp",
+    ],
+    copts = ["-std=c++23"],
+    deps = [
+        "//:exception",
+        "//:udf_protocol",
+        "//:interface_api",
+        "@googletest//:gtest",
+    ],
+)
