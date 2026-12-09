@@ -71,20 +71,25 @@ struct LogRecord {
 };
 
 struct LogState {
-    std::atomic<std::shared_ptr<const LogFilter>> filter;
+    const LogFilter filter;
     std::atomic<LogPhase> phase;
     std::atomic<std::size_t> active_commits;
     std::atomic<std::size_t> accepted_records;
     BlockingMpmcQueue<LogItem> queue;
     std::thread writer;
 
-    [[nodiscard]] bool try_begin_commit();
-    void end_commit();
+    class CommitLease;
+
+    [[nodiscard]] std::optional<CommitLease> try_begin_commit();
+    [[nodiscard]] bool enqueue(CommitLease& lease, LogRecord record);
+    [[nodiscard]] bool is_enabled(Severity severity) const;
 };
+
+[[nodiscard]] LogFilter filter_from_environment();
 
 class LoggingProvider final : public LoggingProviderIf {
 public:
-    explicit LoggingProvider(LogFilter filter = default_filter());
+    explicit LoggingProvider(LogFilter filter);
     ~LoggingProvider() override;
 
     std::ostream& error() override;
@@ -95,7 +100,6 @@ public:
     [[nodiscard]] bool isNoticeEnabled() const override;
     [[nodiscard]] bool isDebugEnabled() const override;
     [[nodiscard]] bool isVerboseEnabled() const override;
-    void set_filter(LogFilter filter);
 
 private:
     std::shared_ptr<LogState> state_;
@@ -106,7 +110,7 @@ For example, a production composition root creates the service once and passes
 it directly to components that require `LoggingProviderIf`:
 
 ```cpp
-LoggingProvider logging;
+LoggingProvider logging(filter_from_environment());
 CallerThreadSocketConnectionAcceptor acceptor(logging);
 logging.debug() << "received frame " << frame_id << '\n';
 ```
@@ -138,19 +142,17 @@ Record boundaries reset only the pending text for that stream.
 bool QueueStreamBuf::commit_record()
 {
     if (pending_.empty()) return true;
-    if (!state_->try_begin_commit()) {
+    auto lease = state_->try_begin_commit();
+    if (!lease) {
         pending_.clear();
         return true;
     }
-    const auto finish = std::scope_exit([&] { state_->end_commit(); });
 
-    const auto filter = state_->filter.load();
-    if (filter->allows(severity_)) {
+    if (state_->is_enabled(severity_)) {
         LogRecord record{severity_, std::move(pending_)};
-        if (!state_->queue.enqueue(std::move(record))) {
+        if (!state_->enqueue(*lease, std::move(record))) {
             return false;
         }
-        state_->accepted_records.fetch_add(1, std::memory_order_release);
     }
     pending_.clear();
     return true;
@@ -162,15 +164,24 @@ and `sync()` returns `-1`. The associated `std::ostream` therefore sets
 `badbit` and throws `std::ios_base::failure` when its exception mask requests
 it. A false return from `enqueue()` is an allocation failure, not a normal
 dropped record, and is handled explicitly through that stream failure path.
-The pseudocode illustrates this contract rather than the full stream-buffer
-bookkeeping.
+
+`try_begin_commit()` returns a `CommitLease` only while the state remains open.
+The lease calls `end_commit()` in its destructor, including when filtering,
+record construction, or enqueueing returns early or throws. No caller manually
+balances the active-commit counter.
+
+`LogState::enqueue()` is the only operation that inserts a log record. While it
+holds the lease, it first enqueues the record and increments
+`accepted_records` only after that enqueue succeeds. A failed enqueue leaves
+the count unchanged. The lease keeps the commit active until both operations
+are complete, so shutdown cannot observe a final count that is out of sync with
+the queue.
 
 ## Filters
 
-`LogFilter` is immutable after publication. It contains only an enabled
-severity mask. Producers atomically load its shared immutable snapshot at
-record commit time, so they do not acquire a mutex shared with other producers
-or the writer.
+`LogFilter` is immutable for the lifetime of its `LoggingProvider`. It contains
+only an enabled severity mask. `LogState` owns it as a `const` value, so
+producers read it directly without an atomic shared-pointer load or a mutex.
 
 `allows(severity)` returns whether the record's severity is enabled. The
 provider's `isNoticeEnabled()`, `isDebugEnabled()`, and `isVerboseEnabled()`
@@ -180,19 +191,16 @@ message is unnecessary.
 
 ### Configuration
 
-The provider reads its initial filter once during construction. The existing
-`UDF_LOG_LEVEL` environment variable selects the enabled severity range.
+`filter_from_environment()` reads `UDF_LOG_LEVEL` and produces the initial
+severity filter. The composition root passes that value to the
+`LoggingProvider` constructor. Tests pass a deliberately constructed
+`LogFilter` directly, and a future configuration mechanism can do the same.
 
-There is no logging configuration file and no automatic configuration reload.
-A composition root or test that already has configuration in another form may
-instead pass a fully constructed `LogFilter` to `LoggingProvider`. It may later
-apply a replacement filter with `set_filter()`.
+There is no logging configuration file, automatic configuration reload, or
+runtime filter-update API in this design.
 
 The provider evaluates this predicate before queue insertion. Disabled records
-consume neither queue capacity/memory nor writer time. Filter updates create
-and atomically publish a fresh snapshot; they can allocate because updates are
-infrequent. A committed record uses the snapshot it loaded, so it may reflect
-either side of a concurrent update but never a partially modified filter.
+consume neither queue capacity/memory nor writer time.
 
 ## Rendering and writer lifecycle
 
@@ -218,14 +226,14 @@ late commits without adding a producer-side mutex.
 sequenceDiagram
     participant P as Producer thread
     participant B as QueueStreamBuf
-    participant F as LogFilter snapshot
+    participant F as LogFilter
     participant Q as LogState queue
     participant W as Writer thread
     participant E as stderr
 
     P->>B: debug() << "frame 7\\n"
     B->>B: append and find newline
-    B->>F: load snapshot and allows(DEBUG)
+    B->>F: check allows(DEBUG)
     alt record enabled
         B->>Q: enqueue complete LogRecord
         Q->>W: dequeue record
@@ -330,6 +338,8 @@ Tests cover the following observable behavior:
   counted or treated as an intentional dropped record;
 - `UDF_LOG_LEVEL` parsing, lazy logging, and release-build verbose suppression
   retain their specified behavior;
+- `filter_from_environment()` and direct construction with a `LogFilter`
+  produce equivalently configured providers;
 - shutdown accepts no later records, drains every already accepted record even
   when the queue dequeues its stop item out of producer order, and joins the
   writer; pending text cleaned up after shutdown starts is discarded; and
