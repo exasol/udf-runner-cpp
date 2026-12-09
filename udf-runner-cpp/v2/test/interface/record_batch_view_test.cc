@@ -9,6 +9,8 @@
 namespace exasol::udf::v2::internal
 {
 
+// ArrowArrayWrapper transfers ownership from the C struct through its rvalue-reference constructor.
+// NOLINTBEGIN(performance-move-const-arg)
 TEST(RecordBatchViewTest, TransfersArrayAndReleasesItOnce)
 {
     int releases = 0;
@@ -23,12 +25,13 @@ TEST(RecordBatchViewTest, TransfersArrayAndReleasesItOnce)
     }
     EXPECT_EQ(releases, 1);
 }
+// NOLINTEND(performance-move-const-arg)
 
 TEST(RecordBatchViewTest, SupportsEmptyOwner)
 {
     RecordBatchViewImpl view(interface::ArrowArrayWrapper{}, false);
-    auto owner = std::move(view).take_array();
     EXPECT_FALSE(view.is_end_of_group());
+    auto owner = std::move(view).take_array();
 }
 
 } // namespace exasol::udf::v2::internal

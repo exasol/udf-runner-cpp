@@ -13,8 +13,9 @@ public:
     static ArrowArray* array(interface::ArrowArrayWrapper& owner) noexcept;
     static std::shared_ptr<interface::MessageBufferReleaser> take_releaser(
         interface::ArrowArrayWrapper&& owner) noexcept;
-    static void attach_releaser(interface::ArrowArrayWrapper& owner,
-                                std::shared_ptr<interface::MessageBufferReleaser> releaser) noexcept;
+    static void attach_releaser(
+        interface::ArrowArrayWrapper& owner,
+        std::shared_ptr<interface::MessageBufferReleaser> releaser) noexcept;
 };
 
 } // namespace exasol::udf::v2::arrow_bridge

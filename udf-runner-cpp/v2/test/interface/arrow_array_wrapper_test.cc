@@ -27,11 +27,17 @@ namespace
         explicit TrackingReleaser(State& state) : state_(state)
         {
         }
+        TrackingReleaser(const TrackingReleaser&)            = delete;
+        TrackingReleaser& operator=(const TrackingReleaser&) = delete;
+        TrackingReleaser(TrackingReleaser&&)                 = delete;
+        TrackingReleaser& operator=(TrackingReleaser&&)      = delete;
         ~TrackingReleaser() override
         {
             ++state_.releaser_destructions;
         }
-        void Free(std::uint8_t*, std::int64_t, std::int64_t) override
+        void Free(std::uint8_t* /*buffer*/,
+                  std::int64_t /*size*/,
+                  std::int64_t /*alignment*/) override
         {
             ++state_.free_calls;
         }
@@ -58,9 +64,10 @@ namespace
         raw.private_data = &state;
         raw.release      = release_array;
         {
-            interface::ArrowArrayWrapper owner(std::move(raw),
+            interface::ArrowArrayWrapper owner(std::move(raw), // NOLINT(performance-move-const-arg)
                                                std::make_shared<TrackingReleaser>(state));
-            EXPECT_EQ(raw.release, nullptr);
+            // The constructor transfers ownership and clears the source array.
+            EXPECT_EQ(raw.release, nullptr); // NOLINT(bugprone-use-after-move)
         }
         EXPECT_EQ(state.releases, 1);
         EXPECT_TRUE(state.released_while_releaser_alive);
@@ -79,10 +86,12 @@ namespace
         new_array.private_data = &new_state;
         new_array.release      = release_array;
         {
-            interface::ArrowArrayWrapper old_owner(std::move(old_array),
-                                                   std::make_shared<TrackingReleaser>(old_state));
-            interface::ArrowArrayWrapper new_owner(std::move(new_array),
-                                                   std::make_shared<TrackingReleaser>(new_state));
+            interface::ArrowArrayWrapper old_owner(
+                std::move(old_array), // NOLINT(performance-move-const-arg)
+                std::make_shared<TrackingReleaser>(old_state));
+            interface::ArrowArrayWrapper new_owner(
+                std::move(new_array), // NOLINT(performance-move-const-arg)
+                std::make_shared<TrackingReleaser>(new_state));
             old_owner = std::move(new_owner);
             EXPECT_EQ(old_state.releases, 1);
             EXPECT_TRUE(old_state.released_while_releaser_alive);
@@ -100,7 +109,8 @@ namespace
         raw.private_data = &state;
         raw.release      = release_array;
         {
-            interface::ArrowArrayWrapper owner(std::move(raw));
+            interface::ArrowArrayWrapper owner(
+                std::move(raw)); // NOLINT(performance-move-const-arg)
         }
         EXPECT_EQ(state.releases, 1);
     }
@@ -116,7 +126,7 @@ namespace
         auto batch  = arrow::RecordBatch::Make(schema, 1, {values});
         ArrowArray raw{};
         ASSERT_TRUE(arrow::ExportRecordBatch(*batch, &raw).ok());
-        interface::ArrowArrayWrapper array(std::move(raw),
+        interface::ArrowArrayWrapper array(std::move(raw), // NOLINT(performance-move-const-arg)
                                            std::make_shared<TrackingReleaser>(state));
         auto imported = arrow_bridge::import_record_batch(std::move(array), schema);
         ASSERT_TRUE(imported.ok()) << imported.status().ToString();
@@ -180,7 +190,8 @@ namespace
                                                    std::make_shared<TrackingReleaser>(state));
             auto exported = arrow_bridge::export_record_batch(std::move(owner));
             EXPECT_FALSE(exported.ok());
-            EXPECT_EQ(owner.record_batch().num_rows(), 2);
+            // A failed export leaves the rvalue-reference argument untouched.
+            EXPECT_EQ(owner.record_batch().num_rows(), 2); // NOLINT(bugprone-use-after-move)
             EXPECT_EQ(state.releaser_destructions, 0);
         }
         EXPECT_EQ(state.releaser_destructions, 1);
@@ -193,7 +204,7 @@ namespace
         raw.private_data = &state;
         raw.release      = release_array;
         {
-            interface::ArrowArrayWrapper array(std::move(raw),
+            interface::ArrowArrayWrapper array(std::move(raw), // NOLINT(performance-move-const-arg)
                                                std::make_shared<TrackingReleaser>(state));
             auto imported = arrow_bridge::import_record_batch(std::move(array), arrow::schema({}));
             EXPECT_FALSE(imported.ok());

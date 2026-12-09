@@ -50,6 +50,8 @@ TEST(CallMessageViewTest, RejectsNullDecodedFrame)
         "");
 }
 
+// ArrowArrayWrapper transfers ownership from the C struct through its rvalue-reference constructor.
+// NOLINTBEGIN(performance-move-const-arg)
 TEST(CallMessageViewTest, ImportsAndBuildsOutgoingArrowDataThroughInterface)
 {
     arrow::Int64Builder id_builder;
@@ -95,5 +97,6 @@ TEST(CallMessageViewTest, ImportsAndBuildsOutgoingArrowDataThroughInterface)
     EXPECT_NE(outgoing_message.data_schema()->schema().get()->release, nullptr);
     EXPECT_TRUE(outgoing_message.record_batch()->is_end_of_group());
 }
+// NOLINTEND(performance-move-const-arg)
 
 } // namespace exasol::udf::v2::internal

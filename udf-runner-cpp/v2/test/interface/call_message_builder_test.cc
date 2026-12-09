@@ -30,6 +30,8 @@ TEST(CallMessageBuilderTest, StoresTextAndBinaryPayloadsInOrder)
     EXPECT_TRUE(payloads[1].is_binary());
 }
 
+// ArrowArrayWrapper transfers ownership from the C struct through its rvalue-reference constructor.
+// NOLINTBEGIN(performance-move-const-arg)
 TEST(CallMessageBuilderTest, BuildsCompositeMessage)
 {
     auto* schema = new ArrowSchema{};
@@ -86,6 +88,7 @@ TEST(CallMessageBuilderTest, BuildsMessageWithDefaultOptions)
     EXPECT_EQ(message.error()->message(), "failure");
     EXPECT_TRUE(message.is_close_call());
 }
+// NOLINTEND(performance-move-const-arg)
 
 TEST(CallMessageBuilderTest, OutboundMessageAcceptsAllCallBuilderKinds)
 {
