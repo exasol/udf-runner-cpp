@@ -1,3 +1,4 @@
+#include <exasol/udf/v2/arrow_bridge/record_batch_access.hpp>
 #include <exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp>
 
 #include <arrow/c/bridge.h>
@@ -131,7 +132,8 @@ namespace
         auto imported = arrow_bridge::import_record_batch(std::move(array), schema);
         ASSERT_TRUE(imported.ok()) << imported.status().ToString();
         EXPECT_FALSE(imported.ValueOrDie().shared_record_batch().ok());
-        EXPECT_EQ(imported.ValueOrDie().record_batch().num_rows(), 1);
+        EXPECT_EQ(arrow_bridge::RecordBatchAccess::record_batch(imported.ValueOrDie()).num_rows(),
+                  1);
         auto exported = arrow_bridge::export_record_batch(std::move(imported.ValueOrDie()));
         ASSERT_TRUE(exported.ok()) << exported.status().ToString();
         EXPECT_EQ(state.releaser_destructions, 0);
@@ -191,7 +193,9 @@ namespace
             auto exported = arrow_bridge::export_record_batch(std::move(owner));
             EXPECT_FALSE(exported.ok());
             // A failed export leaves the rvalue-reference argument untouched.
-            EXPECT_EQ(owner.record_batch().num_rows(), 2); // NOLINT(bugprone-use-after-move)
+            // NOLINTBEGIN(bugprone-use-after-move)
+            EXPECT_EQ(arrow_bridge::RecordBatchAccess::record_batch(owner).num_rows(), 2);
+            // NOLINTEND(bugprone-use-after-move)
             EXPECT_EQ(state.releaser_destructions, 0);
         }
         EXPECT_EQ(state.releaser_destructions, 1);

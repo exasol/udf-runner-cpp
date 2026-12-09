@@ -1,6 +1,7 @@
-#include <exasol/udf/v2/arrow_bridge/arrow_array_access.hpp>
-
 #include <exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp>
+
+#include <exasol/udf/v2/arrow_bridge/arrow_array_access.hpp>
+#include <exasol/udf/v2/arrow_bridge/record_batch_access.hpp>
 
 #include <exasol/udf/v2/assert.hpp>
 
@@ -60,8 +61,8 @@ arrow::Result<RecordBatchWrapper> import_record_batch(interface::ArrowArrayWrapp
 arrow::Result<interface::ArrowArrayWrapper> export_record_batch(RecordBatchWrapper&& batch)
 {
     interface::ArrowArrayWrapper exported;
-    const arrow::Status status =
-        arrow::ExportRecordBatch(batch.record_batch(), ArrowArrayAccess::array(exported), nullptr);
+    const arrow::Status status = arrow::ExportRecordBatch(
+        RecordBatchAccess::record_batch(batch), ArrowArrayAccess::array(exported), nullptr);
     if (!status.ok())
     {
         return status;
