@@ -88,9 +88,9 @@ namespace
             return *queue_;
         }
 
+    private:
         ArrowRecordBatchRowValueSizeCalculator row_value_size_calculator_;
 
-    private:
         std::unique_ptr<RecordBatchSendQueueInterface> queue_;
     };
 
