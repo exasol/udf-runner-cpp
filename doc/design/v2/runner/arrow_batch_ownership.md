@@ -48,7 +48,7 @@ wrapper; no external shared copy may outlive it.
 `shared_record_batch()` returns a shared pointer only when the retained releaser
 is null; otherwise it returns an `arrow::Status::Invalid` error because a shared
 batch could outlive its dedicated allocator.
-Callers do not retain columns, buffers, or other views of a pool-backed batch
+Callers to `RecordBatchAccess::record_batch()` do not retain columns, buffers, or other views of a pool-backed batch
 beyond the wrapper's lifetime.
 
 ```mermaid
