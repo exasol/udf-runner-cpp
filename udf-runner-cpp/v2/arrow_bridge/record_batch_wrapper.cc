@@ -1,4 +1,4 @@
-#include "arrow_array_access.hpp"
+#include <exasol/udf/v2/arrow_bridge/arrow_array_access.hpp>
 
 #include <exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp>
 
