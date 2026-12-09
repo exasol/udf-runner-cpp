@@ -82,7 +82,7 @@ namespace exasol_udf_v2_interface {
     }
     class RecordBatchView {
         <<abstract>>
-        +take_array() && ArrowArrayPtr
+        +take_array() && ArrowArrayWrapper
         +is_end_of_group() bool
     }
     class OpenCallView { <<abstract>> }
