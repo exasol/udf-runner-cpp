@@ -27,8 +27,9 @@ allocator pool or allocate message buffers.
 An allocator implements two interfaces with separate roles:
 
 - `MessageBufferReleaser` releases non-RecordBatch message buffers.
-- Arrow's `arrow::MemoryPool` serves Arrow allocations. An Arrow `RecordBatch` may retain or use this interface when
-  its ownership requires it.
+- Arrow's `arrow::MemoryPool` serves Arrow allocations. Arrow buffers can hold a non-owning pointer to the pool; the
+  [Arrow batch memory-pool lifetime](arrow_batch_ownership.md#memory-pool-lifetime) keeps a dedicated allocator alive
+  until those buffers are released.
 
 Non-RecordBatch buffer owners use only `MessageBufferReleaser`; they do not expose or retain the Arrow memory-pool
 interface. `MessageBufferReleaser::Free` has the same signature as `arrow::MemoryPool::Free`, so one `Allocator::Free`
@@ -66,6 +67,5 @@ public:
 };
 ```
 
-Allocation and Arrow memory-pool operations remain available through `arrow::MemoryPool`. An Arrow `RecordBatch` may
-retain a `std::shared_ptr<arrow::MemoryPool>` separately when its ownership requires it. Ordinary message-buffer
-owners carry no `arrow::MemoryPool` handle.
+Allocation and Arrow memory-pool operations remain available through `arrow::MemoryPool`. Arrow buffers do not own
+that pool. Ordinary message-buffer owners carry no `arrow::MemoryPool` handle.

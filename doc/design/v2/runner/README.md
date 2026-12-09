@@ -27,6 +27,8 @@ Arrow C Data Interface.
   send, receive, and close behavior.
 - [background_thread_design.md](background_thread_design.md) defines the event loop, its waitable descriptors, and
   the initial dedicated-thread implementation of `BackgroundThreadInterface`.
+- [background_thread_event_loop_interaction.md](background_thread_event_loop_interaction.md) traces how
+  `BackgroundThreadImpl` schedules and delegates work to `EventLoop`.
 - [allocator_pool_design.md](allocator_pool_design.md) defines the per-Context allocator pool, allocator interfaces,
   and message-buffer release ownership used by the event loop.
 - [thread_factory_design.md](thread_factory_design.md) defines the internal thread abstraction used for background
