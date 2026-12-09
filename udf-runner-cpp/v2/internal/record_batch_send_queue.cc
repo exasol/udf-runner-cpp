@@ -15,9 +15,11 @@ void RecordBatchSendQueueImpl::enqueue_batch(
     const bool is_end_of_group)
 {
     EXASOL_UDF_ASSERT(record_batch != nullptr);
+    const bool has_rows = record_batch->num_rows() > 0;
+    EXASOL_UDF_ASSERT(has_rows || record_batch_value_size_bytes == 0);
     const auto consumed_budget_bytes = std::min(record_batch_value_size_bytes, available_budget_);
-    const bool is_first_batch        = !first_batch_enqueued_;
-    if (!is_first_batch)
+    const bool is_first_batch        = has_rows && !first_batch_enqueued_;
+    if (has_rows && !is_first_batch)
     {
         queued_debt_ += record_batch_value_size_bytes - consumed_budget_bytes;
     }
@@ -28,7 +30,7 @@ void RecordBatchSendQueueImpl::enqueue_batch(
                                 .is_end_of_group = is_end_of_group,
                                 .is_first_batch  = is_first_batch});
     available_budget_ -= consumed_budget_bytes;
-    first_batch_enqueued_ = true;
+    first_batch_enqueued_ = first_batch_enqueued_ || has_rows;
 }
 
 std::uint32_t RecordBatchSendQueueImpl::add_send_budget(const std::uint32_t budget_bytes) noexcept
@@ -47,6 +49,10 @@ std::uint32_t RecordBatchSendQueueImpl::add_send_budget(const std::uint32_t budg
 
 std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
 {
+    while (!pending_batches_.empty() && pending_batches_.front().record_batch->num_rows() == 0)
+    {
+        pending_batches_.pop_front();
+    }
     if (pending_batches_.empty() || slice_size_bytes_ == 0)
     {
         return std::nullopt;
@@ -55,14 +61,6 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
     auto& pending_batch      = pending_batches_.front();
     const auto& record_batch = *pending_batch.record_batch;
     const auto num_rows      = record_batch.num_rows();
-    if (num_rows == 0)
-    {
-        const auto record_batch_slice = pending_batch.record_batch->Slice(0, 0);
-        const auto is_end_of_group    = pending_batch.is_end_of_group;
-        pending_batches_.pop_front();
-        return RecordBatchSlice{.record_batch    = std::move(record_batch_slice),
-                                .is_end_of_group = is_end_of_group};
-    }
 
     const auto slice_limit          = pending_batch.is_first_batch
                                           ? slice_size_bytes_

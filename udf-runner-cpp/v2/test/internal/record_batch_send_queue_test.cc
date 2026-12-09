@@ -172,17 +172,10 @@ TEST_F(RecordBatchSendQueueTest, SharedBudgetPaysDebtAcrossQueuedBatches)
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, ZeroRowBatchCanBeDequeuedWithoutCredit)
+TEST_F(RecordBatchSendQueueTest, ZeroRowBatchIsSkippedAndDoesNotConsumeFirstBatchExemption)
 {
-    EXPECT_EQ(queue().add_send_budget(8), 8);
     const auto empty_batch = make_int64_batch(5)->Slice(0, 0);
-    enqueue(queue(), empty_batch, true);
-
-    const auto slice = queue().dequeue_slice();
-    ASSERT_TRUE(slice.has_value());
-    EXPECT_EQ(slice->record_batch->num_rows(), 0);
-    EXPECT_TRUE(slice->is_end_of_group);
-    EXPECT_TRUE(queue().empty());
+    enqueue(queue(), empty_batch, false);
 
     enqueue(queue(), make_int64_batch(1), true);
     expect_slice(queue(), 1, true);
