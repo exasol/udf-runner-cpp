@@ -25,7 +25,6 @@ public:
     [[nodiscard]] std::uint32_t add_send_budget(std::uint32_t budget_bytes) noexcept override;
     [[nodiscard]] std::optional<RecordBatchSlice> dequeue_slice() override;
     [[nodiscard]] bool empty() const noexcept override;
-    [[nodiscard]] std::uint64_t available_budget() const noexcept override;
 
 private:
     struct PendingBatch

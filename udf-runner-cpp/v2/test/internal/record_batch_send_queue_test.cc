@@ -42,6 +42,18 @@ namespace
         EXPECT_EQ(slice->is_end_of_group, expected_end_of_group);
     }
 
+    void expect_all_rows_dequeued(RecordBatchSendQueueInterface& queue,
+                                  const std::int64_t expected_rows)
+    {
+        auto rows = std::int64_t{0};
+        while (const auto slice = queue.dequeue_slice())
+        {
+            rows += slice->record_batch->num_rows();
+        }
+        EXPECT_EQ(rows, expected_rows);
+        EXPECT_TRUE(queue.empty());
+    }
+
     class RecordBatchSendQueueTest : public testing::Test
     {
     protected:
@@ -129,13 +141,11 @@ TEST_F(RecordBatchSendQueueTest, ZeroRowBatchCanBeDequeuedWithoutCredit)
     EXPECT_EQ(queue().add_send_budget(8), 8);
     const auto empty_batch = make_int64_batch(5)->Slice(0, 0);
     enqueue(queue(), empty_batch, true);
-    EXPECT_EQ(queue().available_budget(), 8);
 
     const auto slice = queue().dequeue_slice();
     ASSERT_TRUE(slice.has_value());
     EXPECT_EQ(slice->record_batch->num_rows(), 0);
     EXPECT_TRUE(slice->is_end_of_group);
-    EXPECT_EQ(queue().available_budget(), 8);
     EXPECT_TRUE(queue().empty());
 
     enqueue(queue(), make_int64_batch(1), true);
@@ -147,9 +157,11 @@ TEST_F(RecordBatchSendQueueTest, EnqueueConsumesAvailableBudgetUpToBatchSize)
 {
     EXPECT_EQ(queue().add_send_budget(8), 8);
     enqueue(queue(), make_int64_batch(1), false);
-    EXPECT_FALSE(queue().empty());
-    EXPECT_EQ(queue().available_budget(), 0);
-    EXPECT_TRUE(queue().dequeue_slice().has_value());
+    enqueue(queue(), make_int64_batch(1), true);
+    expect_slice(queue(), 1, false);
+    EXPECT_FALSE(queue().dequeue_slice().has_value());
+    EXPECT_EQ(queue().add_send_budget(8), 0);
+    expect_slice(queue(), 1, true);
     EXPECT_TRUE(queue().empty());
 }
 
@@ -265,13 +277,7 @@ TEST_F(RecordBatchSendQueueTest, RecursiveRowSizingHandlesStructAndFixedSizeList
         3, {struct_array.ValueOrDie(), fixed_list_array.ValueOrDie()});
     enqueue(queue(), batch, true);
 
-    auto rows = std::int64_t{0};
-    while (const auto slice = queue().dequeue_slice())
-    {
-        rows += slice->record_batch->num_rows();
-    }
-    EXPECT_EQ(rows, 3);
-    EXPECT_TRUE(queue().empty());
+    expect_all_rows_dequeued(queue(), 3);
 }
 
 TEST_F(RecordBatchSendQueueTest, LargeStringAndDictionaryUseTheirRowCosts)
@@ -303,13 +309,7 @@ TEST_F(RecordBatchSendQueueTest, LargeStringAndDictionaryUseTheirRowCosts)
         3, {large_string_array, dictionary_array.ValueOrDie()});
     enqueue(queue(), batch, true);
 
-    auto rows = std::int64_t{0};
-    while (const auto slice = queue().dequeue_slice())
-    {
-        rows += slice->record_batch->num_rows();
-    }
-    EXPECT_EQ(rows, 3);
-    EXPECT_TRUE(queue().empty());
+    expect_all_rows_dequeued(queue(), 3);
 }
 
 TEST_F(RecordBatchSendQueueTest, LargeListUsesEightByteOffsetsAndRecursiveChildCosts)
@@ -326,13 +326,31 @@ TEST_F(RecordBatchSendQueueTest, LargeListUsesEightByteOffsetsAndRecursiveChildC
         arrow::schema({arrow::field("values", arrow::large_list(arrow::int64()))}), 3, {array});
     enqueue(queue(), batch, true);
 
-    auto rows = std::int64_t{0};
-    while (const auto slice = queue().dequeue_slice())
+    expect_all_rows_dequeued(queue(), 3);
+}
+
+TEST_F(RecordBatchSendQueueTest, FallbackAndNestedBitmapCostsAreNormalized)
+{
+    auto null_result = arrow::MakeArrayOfNull(arrow::null(), 3);
+    ASSERT_TRUE(null_result.ok());
+
+    auto values_builder = std::make_shared<arrow::BooleanBuilder>();
+    arrow::ListBuilder builder(arrow::default_memory_pool(), values_builder);
+    for (auto row = 0; row < 3; ++row)
     {
-        rows += slice->record_batch->num_rows();
+        ASSERT_TRUE(builder.Append().ok());
+        ASSERT_TRUE(values_builder->Append(row % 2 == 0).ok());
     }
-    EXPECT_EQ(rows, 3);
-    EXPECT_TRUE(queue().empty());
+    std::shared_ptr<arrow::Array> list_array;
+    ASSERT_TRUE(builder.Finish(&list_array).ok());
+
+    auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("null", arrow::null()),
+                       arrow::field("values", arrow::list(arrow::boolean()))}),
+        3, {null_result.ValueOrDie(), list_array});
+    enqueue(queue(), batch, true);
+
+    expect_all_rows_dequeued(queue(), 3);
 }
 
 } // namespace exasol::udf::v2::internal

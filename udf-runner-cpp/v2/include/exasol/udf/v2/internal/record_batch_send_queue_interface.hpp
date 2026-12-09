@@ -38,8 +38,7 @@ public:
                                bool is_end_of_group) = 0;
 
     /// Adds peer credit, paying queued batch debt before returning any surplus.
-    /// The return value is the new budget allowance to publish to the context;
-    /// that allowance is also added to `available_budget()`.
+    /// The return value is the new budget allowance to publish to the context.
     [[nodiscard]] virtual std::uint32_t add_send_budget(std::uint32_t budget_bytes) noexcept = 0;
 
     /// Removes the next row-aligned slice when it is ready to send.
@@ -52,8 +51,6 @@ public:
 
     /// Returns whether the queue contains no pending record batches.
     [[nodiscard]] virtual bool empty() const noexcept = 0;
-    /// Returns the context admission budget not yet charged to an enqueued batch.
-    [[nodiscard]] virtual std::uint64_t available_budget() const noexcept = 0;
 
 protected:
     RecordBatchSendQueueInterface() = default;

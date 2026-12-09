@@ -364,9 +364,4 @@ bool RecordBatchSendQueueImpl::empty() const noexcept
     return pending_batches_.empty();
 }
 
-std::uint64_t RecordBatchSendQueueImpl::available_budget() const noexcept
-{
-    return available_budget_;
-}
-
 } // namespace exasol::udf::v2::internal
