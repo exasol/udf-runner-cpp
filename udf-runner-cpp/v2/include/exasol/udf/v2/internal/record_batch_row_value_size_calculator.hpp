@@ -13,8 +13,20 @@ class RecordBatchRowValueSizeCalculatorInterface
 public:
     virtual ~RecordBatchRowValueSizeCalculatorInterface() = default;
 
+    RecordBatchRowValueSizeCalculatorInterface(const RecordBatchRowValueSizeCalculatorInterface&) =
+        delete;
+    RecordBatchRowValueSizeCalculatorInterface& operator=(
+        const RecordBatchRowValueSizeCalculatorInterface&) = delete;
+    RecordBatchRowValueSizeCalculatorInterface(RecordBatchRowValueSizeCalculatorInterface&&) =
+        delete;
+    RecordBatchRowValueSizeCalculatorInterface& operator=(
+        RecordBatchRowValueSizeCalculatorInterface&&) = delete;
+
     [[nodiscard]] virtual std::uint64_t calculate_row_value_size_bytes(
         const arrow::RecordBatch& record_batch, std::int64_t row) const = 0;
+
+protected:
+    RecordBatchRowValueSizeCalculatorInterface() = default;
 };
 
 /// Counts fixed-width value bytes and string payloads with their four-byte
