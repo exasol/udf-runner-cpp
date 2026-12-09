@@ -1,3 +1,4 @@
+#include <exasol/udf/v2/internal/record_batch_row_value_size_calculator.hpp>
 #include <exasol/udf/v2/internal/record_batch_send_queue_impl.hpp>
 
 #include <arrow/api.h>
@@ -6,12 +7,31 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace exasol::udf::v2::internal
 {
 namespace
 {
+
+    class FixedRowValueSizeCalculator final : public RecordBatchRowValueSizeCalculatorInterface
+    {
+    public:
+        explicit FixedRowValueSizeCalculator(std::vector<std::uint64_t> row_sizes)
+            : row_sizes_(std::move(row_sizes))
+        {
+        }
+
+        [[nodiscard]] std::uint64_t calculate_row_value_size_bytes(
+            const arrow::RecordBatch&, const std::int64_t row) const override
+        {
+            return row_sizes_.at(static_cast<std::size_t>(row));
+        }
+
+    private:
+        std::vector<std::uint64_t> row_sizes_;
+    };
 
     std::shared_ptr<const arrow::RecordBatch> make_int64_batch(const std::int64_t rows)
     {
@@ -29,10 +49,8 @@ namespace
                  const std::shared_ptr<const arrow::RecordBatch>& batch,
                  const bool end_of_group)
     {
-        const auto record_batch_buffer_size_bytes =
-            batch->num_rows() == 0 ? std::uint64_t{0}
-                                   : static_cast<std::uint64_t>(batch->TotalBufferSize());
-        queue.enqueue_batch(batch, record_batch_buffer_size_bytes, end_of_group);
+        const auto record_batch_value_size_bytes = calculate_record_batch_value_size_bytes(*batch);
+        queue.enqueue_batch(batch, record_batch_value_size_bytes, end_of_group);
     }
 
     void expect_slice(RecordBatchSendQueueInterface& queue,
@@ -62,13 +80,15 @@ namespace
     protected:
         void SetUp() override
         {
-            queue_ = std::make_unique<RecordBatchSendQueueImpl>(16);
+            queue_ = std::make_unique<RecordBatchSendQueueImpl>(row_value_size_calculator_, 16);
         }
 
         RecordBatchSendQueueInterface& queue()
         {
             return *queue_;
         }
+
+        ArrowRecordBatchRowValueSizeCalculator row_value_size_calculator_;
 
     private:
         std::unique_ptr<RecordBatchSendQueueInterface> queue_;
@@ -86,9 +106,22 @@ TEST_F(RecordBatchSendQueueTest, FirstBatchIsSplitAtConfiguredSizeAndGroupEndSta
     EXPECT_TRUE(queue().empty());
 }
 
+TEST_F(RecordBatchSendQueueTest, UsesInjectedRowValueSizesForSlicing)
+{
+    FixedRowValueSizeCalculator row_value_size_calculator({6, 6});
+    RecordBatchSendQueueImpl queue_with_injected_sizer(row_value_size_calculator, 8);
+    auto batch = make_int64_batch(2);
+    queue_with_injected_sizer.enqueue_batch(batch, 12, true);
+
+    expect_slice(queue_with_injected_sizer, 1, false);
+    expect_slice(queue_with_injected_sizer, 1, true);
+    EXPECT_TRUE(queue_with_injected_sizer.empty());
+}
+
 TEST_F(RecordBatchSendQueueTest, DefaultSliceSizeIsFourMiB)
 {
-    RecordBatchSendQueueImpl default_queue;
+    ArrowRecordBatchRowValueSizeCalculator row_value_size_calculator;
+    RecordBatchSendQueueImpl default_queue(row_value_size_calculator);
     const auto batch = [&]() {
         arrow::StringBuilder builder;
         EXPECT_TRUE(builder.Append(std::string(4U * 1024U * 1024U, 'x')).ok());
@@ -168,7 +201,7 @@ TEST_F(RecordBatchSendQueueTest, EnqueueConsumesAvailableBudgetUpToBatchSize)
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, SliceSizesIncludeVariableWidthOffsetsAndValidityBitmap)
+TEST_F(RecordBatchSendQueueTest, SliceSizesIncludeStringValuesAndLengthPrefixes)
 {
     arrow::StringBuilder builder;
     ASSERT_TRUE(builder.Append("a").ok());
@@ -182,9 +215,8 @@ TEST_F(RecordBatchSendQueueTest, SliceSizesIncludeVariableWidthOffsetsAndValidit
         arrow::schema({arrow::field("value", arrow::utf8())}), 5, {std::move(array)});
     enqueue(queue(), batch, true);
 
-    expect_slice(queue(), 2, false);
-    expect_slice(queue(), 2, false);
-    expect_slice(queue(), 1, true);
+    expect_slice(queue(), 3, false);
+    expect_slice(queue(), 2, true);
     EXPECT_TRUE(queue().empty());
 }
 
@@ -213,18 +245,17 @@ TEST_F(RecordBatchSendQueueTest, NestedListCostsUseEachRowsChildValues)
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, SlicedArrayAccountsForItsFullBackingBuffer)
+TEST_F(RecordBatchSendQueueTest, SlicedArraySizesOnlyItsVisibleValues)
 {
     auto source_batch = make_int64_batch(5);
     const auto batch  = source_batch->Slice(2, 2);
     enqueue(queue(), batch, true);
 
-    expect_slice(queue(), 1, false);
-    expect_slice(queue(), 1, true);
+    expect_slice(queue(), 2, true);
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, SlicedArrayChargesItsFirstBitmapByteToTheFirstRow)
+TEST_F(RecordBatchSendQueueTest, NullRowsDoNotChargeValidityBitmapBytes)
 {
     arrow::Int64Builder int64_builder;
     arrow::BooleanBuilder boolean_builder;
@@ -252,8 +283,7 @@ TEST_F(RecordBatchSendQueueTest, SlicedArrayChargesItsFirstBitmapByteToTheFirstR
     const auto batch = source_batch->Slice(3, 2);
     enqueue(queue(), batch, true);
 
-    expect_slice(queue(), 1, false);
-    expect_slice(queue(), 1, true);
+    expect_slice(queue(), 2, true);
     EXPECT_TRUE(queue().empty());
 }
 

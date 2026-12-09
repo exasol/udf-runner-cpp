@@ -458,8 +458,12 @@ cc_source_group(
 
 cc_source_group(
     name = "record_batch_send_queue",
-    srcs = ["internal/record_batch_send_queue.cc"],
+    srcs = [
+        "internal/record_batch_row_value_size_calculator.cc",
+        "internal/record_batch_send_queue.cc",
+    ],
     hdrs = [
+        "include/exasol/udf/v2/internal/record_batch_row_value_size_calculator.hpp",
         "include/exasol/udf/v2/internal/record_batch_send_queue_impl.hpp",
         "include/exasol/udf/v2/internal/record_batch_send_queue_interface.hpp",
     ],
