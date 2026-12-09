@@ -10,6 +10,7 @@ namespace exasol::udf::v2::arrow_bridge
 {
 
 class RecordBatchWrapper;
+class RecordBatchAccess;
 arrow::Result<interface::ArrowArrayWrapper> export_record_batch(RecordBatchWrapper&& batch);
 
 class RecordBatchWrapper
@@ -23,15 +24,11 @@ public:
     RecordBatchWrapper& operator=(RecordBatchWrapper&& other) noexcept;
     ~RecordBatchWrapper() = default;
 
-    /// The wrapper must not be destroyed while the returned reference is in use.
-    [[nodiscard]] const arrow::RecordBatch& record_batch() const noexcept
-    {
-        return *batch_;
-    }
     /// Can only be used when the batch uses a memory pool with global lifetime.
     [[nodiscard]] arrow::Result<std::shared_ptr<arrow::RecordBatch>> shared_record_batch() const;
 
 private:
+    friend class RecordBatchAccess;
     friend arrow::Result<interface::ArrowArrayWrapper> export_record_batch(RecordBatchWrapper&&);
     std::shared_ptr<interface::MessageBufferReleaser> releaser_;
     std::shared_ptr<arrow::RecordBatch> batch_;

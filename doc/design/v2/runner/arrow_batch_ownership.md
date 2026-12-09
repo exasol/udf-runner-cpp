@@ -39,15 +39,17 @@ attaches a releaser to an exported array only after export succeeds.
 
 `RecordBatchWrapper` stores a `std::shared_ptr<arrow::RecordBatch>` and the same
 optional retained releaser. It destroys the batch before dropping the releaser,
-including during move assignment. `record_batch()` returns a borrowed
-`const arrow::RecordBatch&` for non-shared access to the data. This means the record batch acquired this way is only valid as long the `RecordBatchWrapper` is alive.
+including during move assignment. `RecordBatchAccess::record_batch(wrapper)`
+returns a borrowed `const arrow::RecordBatch&` for non-shared access to the
+data. The reference is valid only while the `RecordBatchWrapper` is alive.
 The stored batch is non-null while the wrapper holds a value. When a dedicated
 allocator is retained, construction transfers the sole batch owner into the
 wrapper; no external shared copy may outlive it.
 `shared_record_batch()` returns a shared pointer only when the retained releaser
 is null; otherwise it returns an `arrow::Status::Invalid` error because a shared
 batch could outlive its dedicated allocator.
-Callers to `record_batch()`  do not retain columns, buffers, or other views of a pool-backed batch beyond the wrapper's lifetime.
+Callers to `RecordBatchAccess::record_batch()` do not retain columns, buffers, or other views of a pool-backed batch
+beyond the wrapper's lifetime.
 
 ```mermaid
 flowchart LR
@@ -96,6 +98,7 @@ private:
 namespace exasol::udf::v2::arrow_bridge {
 
 class RecordBatchWrapper;
+class RecordBatchAccess;
 arrow::Result<interface::ArrowArrayWrapper> export_record_batch(
     RecordBatchWrapper&& batch);
 
@@ -107,14 +110,20 @@ public:
     RecordBatchWrapper(RecordBatchWrapper&&) noexcept;
     RecordBatchWrapper& operator=(RecordBatchWrapper&&) noexcept;
 
-    const arrow::RecordBatch& record_batch() const noexcept { return *batch_; }
     arrow::Result<std::shared_ptr<arrow::RecordBatch>> shared_record_batch() const;
 
 private:
+    friend class RecordBatchAccess;
     friend arrow::Result<interface::ArrowArrayWrapper> export_record_batch(
         RecordBatchWrapper&& batch);
     std::shared_ptr<interface::MessageBufferReleaser> releaser_;
     std::shared_ptr<arrow::RecordBatch> batch_; // destroyed before releaser_
+};
+
+class RecordBatchAccess {
+public:
+    static const arrow::RecordBatch& record_batch(
+        const RecordBatchWrapper& owner) noexcept;
 };
 
 arrow::Result<RecordBatchWrapper> import_record_batch(
@@ -152,10 +161,11 @@ source array's `release` is null and its retained releaser moves to
 or allocator.
 
 `arrow_bridge::export_record_batch(std::move(batch))` calls
-`arrow::ExportRecordBatch` with `batch.record_batch()` and the destination C
-array obtained through `ArrowArrayAccess`. On success, the retained releaser
-moves to the returned `ArrowArrayWrapper` through the bridge's access to
-`RecordBatchWrapper` and the private `ArrowArrayWrapper::attach_releaser()`.
+`arrow::ExportRecordBatch` with `RecordBatchAccess::record_batch(batch)` and the
+destination C array obtained through `ArrowArrayAccess`. On success, the
+retained releaser moves to the returned `ArrowArrayWrapper` through the bridge's
+access to `RecordBatchWrapper` and the private
+`ArrowArrayWrapper::attach_releaser()`.
 The exported C array retains the batch data until its release callback runs.
 The outgoing schema, when needed, is exported and owned separately as
 `ArrowSchemaPtr`.

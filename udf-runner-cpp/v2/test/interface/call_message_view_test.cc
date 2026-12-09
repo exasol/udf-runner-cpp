@@ -3,6 +3,7 @@
 #include <exasol/udf/v2/internal/call_message_view_impl.hpp>
 #include <exasol/udf/v2/internal/data_schema_view_impl.hpp>
 #include <exasol/udf/v2/internal/record_batch_view_impl.hpp>
+#include <exasol/udf/v2/arrow_bridge/record_batch_access.hpp>
 #include <exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp>
 
 #include <gtest/gtest.h>
@@ -75,9 +76,9 @@ TEST(CallMessageViewTest, ImportsAndBuildsOutgoingArrowDataThroughInterface)
     auto imported =
         arrow_bridge::import_record_batch(std::move(array_owner), imported_schema.ValueOrDie());
     ASSERT_TRUE(imported.ok());
-    ASSERT_EQ(imported.ValueOrDie().record_batch().num_rows(), 2);
-    const auto imported_ids =
-        std::static_pointer_cast<arrow::Int64Array>(imported.ValueOrDie().record_batch().column(0));
+    ASSERT_EQ(arrow_bridge::RecordBatchAccess::record_batch(imported.ValueOrDie()).num_rows(), 2);
+    const auto imported_ids = std::static_pointer_cast<arrow::Int64Array>(
+        arrow_bridge::RecordBatchAccess::record_batch(imported.ValueOrDie()).column(0));
     EXPECT_EQ(imported_ids->Value(0), 7);
     EXPECT_EQ(imported_ids->Value(1), 11);
 

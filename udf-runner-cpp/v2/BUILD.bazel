@@ -369,10 +369,14 @@ cc_library(
     name = "arrow_bridge",
     srcs = [
         "arrow_bridge/arrow_array_access.cc",
-        "arrow_bridge/arrow_array_access.hpp",
+        "include/exasol/udf/v2/arrow_bridge/arrow_array_access.hpp",
+        "arrow_bridge/record_batch_access.cpp",
         "arrow_bridge/record_batch_wrapper.cc",
     ],
-    hdrs = ["include/exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp"],
+    hdrs = [
+        "include/exasol/udf/v2/arrow_bridge/record_batch_access.hpp",
+        "include/exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp",
+    ],
     copts = ["-std=c++23"],
     includes = ["include"],
     deps = [
