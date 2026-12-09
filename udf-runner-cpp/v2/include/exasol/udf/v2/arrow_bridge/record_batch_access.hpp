@@ -8,7 +8,7 @@ namespace exasol::udf::v2::arrow_bridge
 class RecordBatchAccess
 {
 public:
-    /// The wrapper must outlive the returned reference and all views into the batch.
+    /// The wrapper must not be destroyed while the returned reference is in use.
     [[nodiscard]] static const arrow::RecordBatch& record_batch(
         const RecordBatchWrapper& owner) noexcept;
 };
