@@ -30,7 +30,10 @@ void RecordBatchSendQueueImpl::enqueue_batch(
                                 .is_end_of_group = is_end_of_group,
                                 .is_first_batch  = is_first_batch});
     available_budget_ -= consumed_budget_bytes;
-    first_batch_enqueued_ = first_batch_enqueued_ || has_rows;
+    if (has_rows)
+    {
+        first_batch_enqueued_ = true;
+    }
 }
 
 std::uint32_t RecordBatchSendQueueImpl::add_send_budget(const std::uint32_t budget_bytes) noexcept
@@ -68,8 +71,7 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
     const auto row_value_size_bytes = [&](const std::int64_t row) {
         return row_value_size_calculator_.calculate_row_value_size_bytes(record_batch, row);
     };
-    if (slice_limit == 0 && row_value_size_bytes(pending_batch.next_row) > 0 &&
-        !pending_batch.is_first_batch)
+    if (slice_limit == 0 && row_value_size_bytes(pending_batch.next_row) > 0)
     {
         return std::nullopt;
     }

@@ -183,6 +183,54 @@ TEST_F(RecordBatchSendQueueTest, ZeroRowBatchIsSkippedAndDoesNotConsumeFirstBatc
     EXPECT_TRUE(queue().empty());
 }
 
+TEST_F(RecordBatchSendQueueTest, EmptyBatchAfterFirstBatchDoesNotChangeBudgetTracking)
+{
+    enqueue(queue(), make_int64_batch(1), false);
+    enqueue(queue(), make_int64_batch(1)->Slice(0, 0), false);
+    enqueue(queue(), make_int64_batch(1), true);
+
+    expect_slice(queue(), 1, false);
+    EXPECT_FALSE(queue().dequeue_slice().has_value());
+    EXPECT_EQ(queue().add_send_budget(8), 0);
+    expect_slice(queue(), 1, true);
+    EXPECT_TRUE(queue().empty());
+}
+
+TEST_F(RecordBatchSendQueueTest, ZeroSizedRowsCanBeDequeuedWithoutCreditAfterFirstBatch)
+{
+    enqueue(queue(), make_int64_batch(1), false);
+    ASSERT_TRUE(queue().dequeue_slice().has_value());
+
+    arrow::NullBuilder builder;
+    ASSERT_TRUE(builder.AppendNull().ok());
+    std::shared_ptr<arrow::Array> array;
+    ASSERT_TRUE(builder.Finish(&array).ok());
+    const auto zero_cost_batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("value", arrow::null())}), 1, {std::move(array)});
+    enqueue(queue(), zero_cost_batch, true);
+
+    expect_slice(queue(), 1, true);
+    EXPECT_TRUE(queue().empty());
+}
+
+TEST_F(RecordBatchSendQueueTest, ZeroSliceSizeLeavesQueuedBatchPending)
+{
+    ArrowRecordBatchRowValueSizeCalculator row_value_size_calculator;
+    RecordBatchSendQueueImpl zero_size_queue(row_value_size_calculator, 0);
+    enqueue(zero_size_queue, make_int64_batch(1), true);
+
+    EXPECT_FALSE(zero_size_queue.dequeue_slice().has_value());
+    EXPECT_FALSE(zero_size_queue.empty());
+}
+
+TEST_F(RecordBatchSendQueueTest, RejectsNullAndNonzeroSizedEmptyBatches)
+{
+    EXPECT_DEATH(queue().enqueue_batch(nullptr, 0, false), ".*");
+
+    const auto empty_batch = make_int64_batch(1)->Slice(0, 0);
+    EXPECT_DEATH(queue().enqueue_batch(empty_batch, 1, false), ".*");
+}
+
 TEST_F(RecordBatchSendQueueTest, EnqueueConsumesAvailableBudgetUpToBatchSize)
 {
     EXPECT_EQ(queue().add_send_budget(8), 8);

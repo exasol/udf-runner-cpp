@@ -7,7 +7,6 @@
 #include <arrow/array/array_dict.h>
 
 #include <cstddef>
-#include <limits>
 #include <utility>
 
 namespace exasol::udf::v2::internal
@@ -19,7 +18,7 @@ namespace
 
     template <typename Offset>
     std::pair<std::int64_t, std::int64_t> value_range(const arrow::Array& array,
-                                                      const std::int64_t row)
+                                                      const std::int64_t row) noexcept
     {
         const auto* offsets = array.data()->buffers[1]->data_as<Offset>();
         const auto index    = array.offset() + row;
@@ -27,44 +26,10 @@ namespace
                 static_cast<std::int64_t>(offsets[index + 1])};
     }
 
-    template <typename Index>
-    std::int64_t dictionary_index(const arrow::Array& array, const std::int64_t row)
+    std::int64_t get_dictionary_index(const arrow::Array& array, const std::int64_t row) noexcept
     {
-        const auto* indices = array.data()->buffers[1]->data_as<Index>();
-        return static_cast<std::int64_t>(indices[array.offset() + row]);
-    }
-
-    std::int64_t get_dictionary_index(const arrow::Array& array, const std::int64_t row)
-    {
-        const auto dictionary_type = std::static_pointer_cast<arrow::DictionaryType>(array.type());
-        switch (dictionary_type->index_type()->id())
-        {
-            case arrow::Type::INT8:
-                return dictionary_index<std::int8_t>(array, row);
-            case arrow::Type::UINT8:
-                return dictionary_index<std::uint8_t>(array, row);
-            case arrow::Type::INT16:
-                return dictionary_index<std::int16_t>(array, row);
-            case arrow::Type::UINT16:
-                return dictionary_index<std::uint16_t>(array, row);
-            case arrow::Type::INT32:
-                return dictionary_index<std::int32_t>(array, row);
-            case arrow::Type::UINT32:
-                return dictionary_index<std::uint32_t>(array, row);
-            case arrow::Type::INT64:
-                return dictionary_index<std::int64_t>(array, row);
-            case arrow::Type::UINT64:
-            {
-                const auto* indices = array.data()->buffers[1]->data_as<std::uint64_t>();
-                const auto index    = indices[array.offset() + row];
-                EXASOL_UDF_ASSERT(
-                    index <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()));
-                return static_cast<std::int64_t>(index);
-            }
-            default:
-                EXASOL_UDF_ASSERT(false);
-                return 0;
-        }
+        const auto dictionary_array = arrow::DictionaryArray(array.data());
+        return dictionary_array.GetValueIndex(row);
     }
 
     std::uint64_t row_value_size_bytes(const arrow::Array& array, const std::int64_t row)
@@ -90,8 +55,6 @@ namespace
 
         switch (type_id)
         {
-            case arrow::Type::NA:
-                return 0;
             case arrow::Type::BOOL:
                 return 1;
             case arrow::Type::STRING:
