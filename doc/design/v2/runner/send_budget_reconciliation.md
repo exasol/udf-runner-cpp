@@ -106,7 +106,6 @@ public:
     virtual std::uint32_t add_send_budget(std::uint32_t budget_bytes) noexcept = 0;
     virtual std::optional<RecordBatchSlice> dequeue_slice() = 0;
     virtual bool empty() const noexcept = 0;
-    virtual std::uint64_t available_budget() const noexcept = 0;
 };
 
 class RecordBatchSendQueueImpl
