@@ -37,13 +37,19 @@ private:
         bool is_first_batch{};
     };
 
+    // Batches awaiting dequeue, in enqueue order.
     std::deque<PendingBatch> pending_batches_;
+    // Calculator used to size rows as they are considered for slicing.
     const RecordBatchRowValueSizeCalculatorInterface& row_value_size_calculator_;
+    // Target value-byte limit for each slice; a single large row may exceed it.
     std::uint64_t slice_size_bytes_;
+    // Budget returned to the context and still available for later enqueues.
     std::uint64_t available_budget_{};
-    // Sendable credit and debt are shared across queued batches.
+    // Budget already consumed by enqueued batches and available to send their rows.
     std::uint64_t queued_send_budget_{};
+    // Enqueued value bytes not covered by available_budget_; new peer credit pays this first.
     std::uint64_t queued_debt_{};
+    // Tracks whether the first nonempty batch has been enqueued for the no-credit exemption.
     bool first_batch_enqueued_{};
 };
 
