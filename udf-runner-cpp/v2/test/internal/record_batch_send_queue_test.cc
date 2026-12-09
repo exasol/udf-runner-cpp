@@ -213,31 +213,6 @@ TEST_F(RecordBatchSendQueueTest, SliceSizesIncludeStringValuesAndLengthPrefixes)
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, NestedListCostsUseEachRowsChildValues)
-{
-    auto values_builder = std::make_shared<arrow::Int64Builder>();
-    arrow::ListBuilder builder(arrow::default_memory_pool(), values_builder);
-    for (const auto value_count : {0, 0, 4, 0, 0})
-    {
-        ASSERT_TRUE(builder.Append().ok());
-        for (auto value = 0; value < value_count; ++value)
-        {
-            ASSERT_TRUE(values_builder->Append(value).ok());
-        }
-    }
-    std::shared_ptr<arrow::Array> array;
-    ASSERT_TRUE(builder.Finish(&array).ok());
-    const auto batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("values", arrow::list(arrow::int64()))}), 5,
-        {std::move(array)});
-    enqueue(queue(), batch, true);
-
-    expect_slice(queue(), 2, false);
-    expect_slice(queue(), 1, false);
-    expect_slice(queue(), 2, true);
-    EXPECT_TRUE(queue().empty());
-}
-
 TEST_F(RecordBatchSendQueueTest, SlicedArraySizesOnlyItsVisibleValues)
 {
     auto source_batch = make_int64_batch(5);
@@ -280,32 +255,6 @@ TEST_F(RecordBatchSendQueueTest, NullRowsDoNotChargeValidityBitmapBytes)
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, RecursiveRowSizingHandlesStructAndFixedSizeList)
-{
-    arrow::Int64Builder struct_child_builder;
-    ASSERT_TRUE(struct_child_builder.AppendValues({1, 2, 3}).ok());
-    std::shared_ptr<arrow::Array> struct_child;
-    ASSERT_TRUE(struct_child_builder.Finish(&struct_child).ok());
-    const auto struct_type = arrow::struct_({arrow::field("child", arrow::int64())});
-    auto struct_array      = arrow::StructArray::Make({struct_child}, struct_type->fields());
-    ASSERT_TRUE(struct_array.ok());
-
-    arrow::Int64Builder list_child_builder;
-    ASSERT_TRUE(list_child_builder.AppendValues({4, 5, 6, 7, 8, 9}).ok());
-    std::shared_ptr<arrow::Array> list_child;
-    ASSERT_TRUE(list_child_builder.Finish(&list_child).ok());
-    auto fixed_list_array = arrow::FixedSizeListArray::FromArrays(list_child, 2);
-    ASSERT_TRUE(fixed_list_array.ok());
-
-    auto batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("struct", struct_type),
-                       arrow::field("fixed_list", arrow::fixed_size_list(arrow::int64(), 2))}),
-        3, {struct_array.ValueOrDie(), fixed_list_array.ValueOrDie()});
-    enqueue(queue(), batch, true);
-
-    expect_all_rows_dequeued(queue(), 3);
-}
-
 TEST_F(RecordBatchSendQueueTest, LargeStringAndDictionaryUseTheirRowCosts)
 {
     arrow::LargeStringBuilder large_string_builder;
@@ -333,47 +282,6 @@ TEST_F(RecordBatchSendQueueTest, LargeStringAndDictionaryUseTheirRowCosts)
             {arrow::field("large_string", arrow::large_utf8()),
              arrow::field("dictionary", arrow::dictionary(arrow::int8(), arrow::utf8()))}),
         3, {large_string_array, dictionary_array.ValueOrDie()});
-    enqueue(queue(), batch, true);
-
-    expect_all_rows_dequeued(queue(), 3);
-}
-
-TEST_F(RecordBatchSendQueueTest, LargeListUsesEightByteOffsetsAndRecursiveChildCosts)
-{
-    auto values_builder = std::make_shared<arrow::Int64Builder>();
-    arrow::LargeListBuilder builder(arrow::default_memory_pool(), values_builder);
-    ASSERT_TRUE(builder.Append().ok());
-    ASSERT_TRUE(builder.Append().ok());
-    ASSERT_TRUE(values_builder->AppendValues({1, 2, 3}).ok());
-    ASSERT_TRUE(builder.Append().ok());
-    std::shared_ptr<arrow::Array> array;
-    ASSERT_TRUE(builder.Finish(&array).ok());
-    auto batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("values", arrow::large_list(arrow::int64()))}), 3, {array});
-    enqueue(queue(), batch, true);
-
-    expect_all_rows_dequeued(queue(), 3);
-}
-
-TEST_F(RecordBatchSendQueueTest, FallbackAndNestedBitmapCostsAreNormalized)
-{
-    auto null_result = arrow::MakeArrayOfNull(arrow::null(), 3);
-    ASSERT_TRUE(null_result.ok());
-
-    auto values_builder = std::make_shared<arrow::BooleanBuilder>();
-    arrow::ListBuilder builder(arrow::default_memory_pool(), values_builder);
-    for (auto row = 0; row < 3; ++row)
-    {
-        ASSERT_TRUE(builder.Append().ok());
-        ASSERT_TRUE(values_builder->Append(row % 2 == 0).ok());
-    }
-    std::shared_ptr<arrow::Array> list_array;
-    ASSERT_TRUE(builder.Finish(&list_array).ok());
-
-    auto batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("null", arrow::null()),
-                       arrow::field("values", arrow::list(arrow::boolean()))}),
-        3, {null_result.ValueOrDie(), list_array});
     enqueue(queue(), batch, true);
 
     expect_all_rows_dequeued(queue(), 3);

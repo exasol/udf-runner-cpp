@@ -18,8 +18,8 @@ namespace
     std::uint64_t row_value_size_bytes(const arrow::Array& array, std::int64_t row);
 
     template <typename Offset>
-    std::pair<std::int64_t, std::int64_t> list_range(const arrow::Array& array,
-                                                     const std::int64_t row)
+    std::pair<std::int64_t, std::int64_t> value_range(const arrow::Array& array,
+                                                      const std::int64_t row)
     {
         const auto* offsets = array.data()->buffers[1]->data_as<Offset>();
         const auto index    = array.offset() + row;
@@ -67,16 +67,6 @@ namespace
         }
     }
 
-    std::uint64_t nested_array_value_size_bytes(const std::shared_ptr<arrow::Array>& array)
-    {
-        auto total = std::uint64_t{0};
-        for (auto row = std::int64_t{0}; row < array->length(); ++row)
-        {
-            total += row_value_size_bytes(*array, row);
-        }
-        return total;
-    }
-
     std::uint64_t row_value_size_bytes(const arrow::Array& array, const std::int64_t row)
     {
         if (array.IsNull(row))
@@ -110,42 +100,11 @@ namespace
             case arrow::Type::LARGE_BINARY:
             {
                 const auto range = type_id == arrow::Type::STRING || type_id == arrow::Type::BINARY
-                                       ? list_range<std::int32_t>(array, row)
-                                       : list_range<std::int64_t>(array, row);
+                                       ? value_range<std::int32_t>(array, row)
+                                       : value_range<std::int64_t>(array, row);
                 const auto value_size = static_cast<std::uint64_t>(range.second - range.first);
                 // ZMQ includes the four-byte string length prefix in its budget.
                 return sizeof(std::int32_t) + value_size;
-            }
-            case arrow::Type::STRUCT:
-            {
-                auto total = std::uint64_t{0};
-                for (const auto& child_data : array.data()->child_data)
-                {
-                    const auto child = arrow::MakeArray(child_data)->Slice(array.offset() + row, 1);
-                    total += nested_array_value_size_bytes(child);
-                }
-                return total;
-            }
-            case arrow::Type::FIXED_SIZE_LIST:
-            {
-                const auto fixed_list_type =
-                    std::static_pointer_cast<arrow::FixedSizeListType>(array.type());
-                const auto list_size   = static_cast<std::int64_t>(fixed_list_type->list_size());
-                const auto child_start = (array.offset() + row) * list_size;
-                const auto child =
-                    arrow::MakeArray(array.data()->child_data[0])->Slice(child_start, list_size);
-                return nested_array_value_size_bytes(child);
-            }
-            case arrow::Type::LIST:
-            case arrow::Type::MAP:
-            case arrow::Type::LARGE_LIST:
-            {
-                const auto range = type_id == arrow::Type::LARGE_LIST
-                                       ? list_range<std::int64_t>(array, row)
-                                       : list_range<std::int32_t>(array, row);
-                const auto child = arrow::MakeArray(array.data()->child_data[0])
-                                       ->Slice(range.first, range.second - range.first);
-                return nested_array_value_size_bytes(child);
             }
             default:
                 EXASOL_UDF_ASSERT(false);

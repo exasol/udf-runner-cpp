@@ -40,23 +40,6 @@ TEST(RecordBatchRowValueSizeCalculatorTest, CountsValuesAndStringPrefixesButNoAr
     EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 36);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, CountsNestedValuesWithoutListOffsets)
-{
-    auto values_builder = std::make_shared<arrow::Int64Builder>();
-    arrow::ListBuilder builder(arrow::default_memory_pool(), values_builder);
-    ASSERT_TRUE(builder.Append().ok());
-    ASSERT_TRUE(values_builder->AppendValues({1, 2}).ok());
-    ASSERT_TRUE(builder.Append().ok());
-    std::shared_ptr<arrow::Array> list_array;
-    ASSERT_TRUE(builder.Finish(&list_array).ok());
-    const auto batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("values", arrow::list(arrow::int64()))}), 2, {list_array});
-
-    EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 0), 16);
-    EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 1), 0);
-    EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 16);
-}
-
 TEST(RecordBatchRowValueSizeCalculatorTest, CountsDictionaryValuesInsteadOfIndices)
 {
     arrow::Int8Builder index_builder;

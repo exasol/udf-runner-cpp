@@ -7,7 +7,7 @@
 namespace exasol::udf::v2::internal
 {
 
-/// Calculates logical value payload bytes for each record-batch row.
+/// Calculates logical value payload bytes for supported scalar values in each row.
 class RecordBatchRowValueSizeCalculatorInterface
 {
 public:
@@ -18,7 +18,8 @@ public:
 };
 
 /// Counts fixed-width value bytes and string payloads with their four-byte
-/// length prefixes. Null markers and Arrow metadata are excluded.
+/// length prefixes. Null markers and Arrow metadata are excluded. Nested Arrow
+/// types are unsupported.
 [[nodiscard]] std::uint64_t calculate_record_batch_row_value_size_bytes(
     const arrow::RecordBatch& record_batch, std::int64_t row);
 
