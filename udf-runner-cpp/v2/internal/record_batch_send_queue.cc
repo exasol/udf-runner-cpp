@@ -6,7 +6,6 @@
 #include <arrow/array/data.h>
 
 #include <algorithm>
-#include <limits>
 
 namespace exasol::udf::v2::internal
 {
@@ -27,16 +26,6 @@ namespace
         for (const auto& child_data : array_data.child_data)
         {
             buffer_bytes += array_buffer_bytes(*child_data);
-        }
-        return buffer_bytes;
-    }
-
-    std::uint64_t record_batch_buffer_bytes(const arrow::RecordBatch& record_batch)
-    {
-        auto buffer_bytes = std::uint64_t{0};
-        for (const auto& column : record_batch.columns())
-        {
-            buffer_bytes += array_buffer_bytes(*column->data());
         }
         return buffer_bytes;
     }
@@ -247,19 +236,18 @@ namespace
 } // namespace
 
 void RecordBatchSendQueueImpl::enqueue_batch(
-    const std::shared_ptr<const arrow::RecordBatch>& record_batch, const bool is_end_of_group)
+    const std::shared_ptr<const arrow::RecordBatch>& record_batch,
+    const std::uint64_t record_batch_buffer_size_bytes,
+    const bool is_end_of_group)
 {
     EXASOL_UDF_ASSERT(record_batch != nullptr);
-
-    const auto serialized_buffer_bytes =
-        record_batch->num_rows() == 0 ? std::uint64_t{0} : record_batch_buffer_bytes(*record_batch);
-    const auto consumed_budget_bytes = std::min(serialized_buffer_bytes, available_budget_);
-    auto row_costs = record_batch_row_buffer_bytes(*record_batch, serialized_buffer_bytes);
+    const auto consumed_budget_bytes = std::min(record_batch_buffer_size_bytes, available_budget_);
+    auto row_costs = record_batch_row_buffer_bytes(*record_batch, record_batch_buffer_size_bytes);
 
     const bool is_first_batch = !first_batch_enqueued_;
     if (!is_first_batch)
     {
-        queued_debt_ += serialized_buffer_bytes - consumed_budget_bytes;
+        queued_debt_ += record_batch_buffer_size_bytes - consumed_budget_bytes;
     }
     queued_send_budget_ += consumed_budget_bytes;
 

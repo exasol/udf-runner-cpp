@@ -29,7 +29,10 @@ namespace
                  const std::shared_ptr<const arrow::RecordBatch>& batch,
                  const bool end_of_group)
     {
-        queue.enqueue_batch(batch, end_of_group);
+        const auto record_batch_buffer_size_bytes =
+            batch->num_rows() == 0 ? std::uint64_t{0}
+                                   : static_cast<std::uint64_t>(batch->TotalBufferSize());
+        queue.enqueue_batch(batch, record_batch_buffer_size_bytes, end_of_group);
     }
 
     void expect_slice(RecordBatchSendQueueInterface& queue,

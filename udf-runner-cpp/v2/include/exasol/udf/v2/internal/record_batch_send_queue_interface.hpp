@@ -28,13 +28,15 @@ public:
 
     /// Adds a record batch to the queue.
     ///
-    /// The queue calculates the batch size from its Arrow column buffers and
-    /// consumes available budget up to that size. It calculates row costs while
-    /// slicing and accounts for value, offset, and validity buffers.
+    /// The context supplies the measured batch size. The queue consumes its
+    /// tracked context allowance up to that size to track send debt, and
+    /// calculates row costs while slicing, including value, offset, and
+    /// validity buffers.
     /// Arrow slices may retain backing buffers containing bytes outside their
     /// visible rows; the queue accounts for those bytes on the final row.
     /// The caller must provide a non-null batch.
     virtual void enqueue_batch(const std::shared_ptr<const arrow::RecordBatch>& record_batch,
+                               std::uint64_t record_batch_buffer_size_bytes,
                                bool is_end_of_group) = 0;
 
     /// Adds peer credit, paying queued batch debt before returning any surplus.
