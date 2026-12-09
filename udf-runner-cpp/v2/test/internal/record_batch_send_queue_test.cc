@@ -24,8 +24,9 @@ namespace
         }
 
         [[nodiscard]] std::uint64_t calculate_row_value_size_bytes(
-            const arrow::RecordBatch&, const std::int64_t row) const override
+            const arrow::RecordBatch& record_batch, const std::int64_t row) const override
         {
+            static_cast<void>(record_batch);
             return row_sizes_.at(static_cast<std::size_t>(row));
         }
 
