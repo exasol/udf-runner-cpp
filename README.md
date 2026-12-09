@@ -20,9 +20,3 @@ Set the `UDF_LOG_LEVEL` environment variable to choose which messages are enable
 | `4` | All of the above, plus verbose traces in Debug builds |
 
 Unset or invalid values default to `1`.
-
-## v2 Arrow record batches
-
-Use `arrow_bridge::RecordBatchAccess::record_batch(wrapper)` to borrow a
-`const arrow::RecordBatch&` from a `RecordBatchWrapper`. Keep the wrapper alive
-while using the reference or any views into its buffers.
