@@ -2,11 +2,11 @@
 #include <utility>
 namespace exasol::udf::v2::internal
 {
-RecordBatchViewImpl::RecordBatchViewImpl(interface::ArrowArrayPtr array, bool is_end_of_group)
+RecordBatchViewImpl::RecordBatchViewImpl(interface::ArrowArrayWrapper array, bool is_end_of_group)
     : array_(std::move(array)), is_end_of_group_(is_end_of_group)
 {
 } // namespace exasol::udf::v2::internal
-interface::ArrowArrayPtr RecordBatchViewImpl::take_array() &&
+interface::ArrowArrayWrapper RecordBatchViewImpl::take_array() &&
 {
     return std::move(array_);
 }
