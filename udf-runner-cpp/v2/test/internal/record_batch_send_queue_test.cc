@@ -61,7 +61,9 @@ namespace
                  const std::shared_ptr<const arrow::RecordBatch>& batch,
                  const bool end_of_group)
     {
-        const auto record_batch_value_size_bytes = calculate_record_batch_value_size_bytes(*batch);
+        const ArrowRecordBatchSizeCalculator size_calculator;
+        const auto record_batch_value_size_bytes =
+            size_calculator.calculate_batch_value_size_bytes(*batch);
         queue.enqueue_batch(batch, record_batch_value_size_bytes, end_of_group);
     }
 

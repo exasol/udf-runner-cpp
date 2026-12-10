@@ -103,8 +103,8 @@ namespace
 
 } // namespace
 
-std::uint64_t calculate_record_batch_row_value_size_bytes(const arrow::RecordBatch& record_batch,
-                                                          const std::int64_t row)
+std::uint64_t ArrowRecordBatchSizeCalculator::calculate_row_value_size_bytes(
+    const arrow::RecordBatch& record_batch, const std::int64_t row) const
 {
     EXASOL_UDF_ASSERT(row >= 0 && row < record_batch.num_rows());
     auto total = std::uint64_t{0};
@@ -115,7 +115,8 @@ std::uint64_t calculate_record_batch_row_value_size_bytes(const arrow::RecordBat
     return total;
 }
 
-std::uint64_t calculate_record_batch_value_size_bytes(const arrow::RecordBatch& record_batch)
+std::uint64_t ArrowRecordBatchSizeCalculator::calculate_batch_value_size_bytes(
+    const arrow::RecordBatch& record_batch) const
 {
     auto total = std::uint64_t{0};
     for (const auto& column : record_batch.columns())

@@ -31,30 +31,14 @@ protected:
     RecordBatchSizeCalculatorInterface() = default;
 };
 
-/// Counts fixed-width value bytes and string payloads with their four-byte
-/// length prefixes. Null markers and Arrow metadata are excluded.
-/// Throws std::invalid_argument for dictionary, nested, or other unsupported Arrow types.
-[[nodiscard]] std::uint64_t calculate_record_batch_row_value_size_bytes(
-    const arrow::RecordBatch& record_batch, std::int64_t row);
-
-/// Returns the sum of the logical value payload sizes for a record batch.
-[[nodiscard]] std::uint64_t calculate_record_batch_value_size_bytes(
-    const arrow::RecordBatch& record_batch);
-
 class ArrowRecordBatchSizeCalculator final : public RecordBatchSizeCalculatorInterface
 {
 public:
     [[nodiscard]] std::uint64_t calculate_row_value_size_bytes(
-        const arrow::RecordBatch& record_batch, const std::int64_t row) const override
-    {
-        return calculate_record_batch_row_value_size_bytes(record_batch, row);
-    }
+        const arrow::RecordBatch& record_batch, std::int64_t row) const override;
 
     [[nodiscard]] std::uint64_t calculate_batch_value_size_bytes(
-        const arrow::RecordBatch& record_batch) const override
-    {
-        return calculate_record_batch_value_size_bytes(record_batch);
-    }
+        const arrow::RecordBatch& record_batch) const override;
 };
 
 } // namespace exasol::udf::v2::internal
