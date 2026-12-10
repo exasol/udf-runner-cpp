@@ -857,10 +857,26 @@ cc_test(
 
 cc_library(
     name = "providers",
-    srcs = ["provider/logging_provider.cpp"],
-    hdrs = ["include/exasol/udf/v2/provider/logging_provider.h"],
+    srcs = [
+        "provider/logging_provider.cpp",
+        "provider/logging_stream_buffer.cpp",
+    ],
+    hdrs = [
+        "include/exasol/udf/v2/provider/logging_provider.h",
+        "provider/logging_stream_buffer.hpp",
+    ],
     copts = ["-std=c++23"],
     includes = ["include"],
+)
+
+cc_test(
+    name = "logging_stream_buffer_test",
+    srcs = ["provider/logging_stream_buffer_test.cpp"],
+    copts = ["-std=c++23"],
+    deps = [
+        ":providers",
+        "@googletest//:gtest_main",
+    ],
 )
 
 cc_library(
