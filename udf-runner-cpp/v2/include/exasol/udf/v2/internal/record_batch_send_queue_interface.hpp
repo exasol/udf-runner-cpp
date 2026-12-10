@@ -28,12 +28,9 @@ public:
 
     /// Adds a record batch to the queue.
     ///
-    /// The context supplies the measured value size, using the same accounting
-    /// as the injected row-size calculator. Fixed-width values count their
-    /// value bytes; strings also include the four-byte length prefix. Null
-    /// markers and Arrow offsets, validity bitmaps, and other metadata are
-    /// excluded. The queue consumes its tracked context allowance up to this
-    /// size to track send debt.
+    /// The context supplies the measured value size for the record batch. The
+    /// queue uses this size and its tracked context allowance to account for
+    /// send debt.
     /// The caller must provide a non-null batch.
     virtual void enqueue_batch(const std::shared_ptr<const arrow::RecordBatch>& record_batch,
                                std::uint64_t record_batch_value_size_bytes,
