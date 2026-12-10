@@ -13,6 +13,16 @@ refresh_compile_commands(
     exclude_external_sources = True,
 )
 
+# Build these targets before refreshing the compilation database.
+filegroup(
+    name = "compile_commands_prerequisites",
+    testonly = True,
+    srcs = [
+        ":udf_protocol_generated",
+        ":flatbuffers_header_order_test",
+    ],
+)
+
 # Keep this list synchronized with @flatbuffers//:public_headers. The private
 # runtime below needs a separate copy of every public header so its include
 # paths, include guards, and configuration macros cannot collide with an

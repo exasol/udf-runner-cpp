@@ -40,6 +40,7 @@ n/a
 
 ## Internal
 
+* Build prerequisites before refreshing the v2 compilation database
 * #150: Added Hedron's Bazel compile commands extractor to v2 and documented
   generating `compile_commands.json`
 * #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
