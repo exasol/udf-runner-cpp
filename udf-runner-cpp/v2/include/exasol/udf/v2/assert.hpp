@@ -28,21 +28,40 @@ using AssertionTerminator = std::function<void()>;
     std::source_location location,
     const AssertionTerminator& terminator = [] { std::abort(); });
 
+using AssertionFailureHandler = void (*)(const char*, std::source_location);
+
+[[noreturn]] void assertion_failure_with_abort(const char* expression,
+                                               std::source_location location);
+
+inline void assertion_check(
+    const bool condition,
+    const char* expression,
+    const std::source_location location,
+    const AssertionFailureHandler failure_handler = &assertion_failure_with_abort)
+{
+    if (!condition)
+    {
+        failure_handler(expression, location);
+    }
+}
+
 } // namespace exasol::udf::v2::detail
 
 // Wrap the macro in one statement so it is safe to use in if/else control flow.
-#define EXASOL_UDF_ASSERT_ALWAYS(condition)                                                \
-    do                                                                                     \
-    {                                                                                      \
-        if (!(condition))                                                                  \
-        {                                                                                  \
-            ::exasol::udf::v2::detail::assertion_failure(#condition,                       \
-                                                         std::source_location::current()); \
-        }                                                                                  \
+#define EXASOL_UDF_ASSERT_ALWAYS(condition)                                                  \
+    do                                                                                       \
+    {                                                                                        \
+        ::exasol::udf::v2::detail::assertion_check(static_cast<bool>(condition), #condition, \
+                                                   std::source_location::current());         \
     } while (false)
 
 #ifndef NDEBUG
-#define EXASOL_UDF_ASSERT(condition) EXASOL_UDF_ASSERT_ALWAYS(condition)
+#define EXASOL_UDF_ASSERT(condition)                                                         \
+    do                                                                                       \
+    {                                                                                        \
+        ::exasol::udf::v2::detail::assertion_check(static_cast<bool>(condition), #condition, \
+                                                   std::source_location::current());         \
+    } while (false)
 #else
 // Keep the argument out of the expansion so it is not evaluated in release builds.
 #define EXASOL_UDF_ASSERT(condition) \

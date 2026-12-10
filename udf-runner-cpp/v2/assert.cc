@@ -51,4 +51,10 @@ std::string format_assertion_failure(const Exception& error)
     std::unreachable();
 }
 
+[[noreturn]] void assertion_failure_with_abort(const char* expression,
+                                               const std::source_location location)
+{
+    assertion_failure(expression, location);
+}
+
 } // namespace exasol::udf::v2::detail

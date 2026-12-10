@@ -23,6 +23,14 @@ struct AssertionTermination : std::exception
     throw AssertionTermination{};
 }
 
+[[noreturn]] void throw_assertion_check_failure(const char* expression,
+                                                const std::source_location location)
+{
+    EXPECT_STREQ(expression, "false");
+    EXPECT_EQ(location.file_name(), std::string_view(__FILE__));
+    throw AssertionTermination{};
+}
+
 #ifndef NDEBUG
 [[noreturn]] void trigger_assertion()
 {
@@ -34,6 +42,7 @@ struct AssertionTermination : std::exception
 [[noreturn]] void trigger_always_assertion()
 {
     EXASOL_UDF_ASSERT_ALWAYS(false);
+    std::_Exit(EXIT_FAILURE);
 }
 
 void trigger_successful_assertion()
@@ -46,7 +55,8 @@ void trigger_successful_always_assertion()
     EXASOL_UDF_ASSERT_ALWAYS(true);
 }
 
-void expect_assertion_aborts_and_prints_stacktrace(void (*trigger)(),
+template <typename Trigger>
+void expect_assertion_aborts_and_prints_stacktrace(Trigger trigger,
                                                    const std::string_view expression,
                                                    const std::string_view function_name)
 {
@@ -128,6 +138,16 @@ TEST(ExceptionTest, ReportsAssertionFailureBeforeTermination)
                      "false", std::source_location::current(), terminator),
                  AssertionTermination);
     EXPECT_TRUE(termination_called);
+}
+
+TEST(ExceptionTest, AssertionCheckRunsFailureHandlerOnlyForFalseCondition)
+{
+    EXPECT_NO_THROW(exasol::udf::v2::detail::assertion_check(
+        true, "true", std::source_location::current(), &throw_assertion_check_failure));
+    EXPECT_THROW(
+        exasol::udf::v2::detail::assertion_check(false, "false", std::source_location::current(),
+                                                 &throw_assertion_check_failure),
+        AssertionTermination);
 }
 
 TEST(ExceptionTest, AssertionSucceedsForTrueCondition)
