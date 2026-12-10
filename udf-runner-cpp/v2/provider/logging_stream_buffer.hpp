@@ -33,6 +33,7 @@ class QueueStreamBuf final : public std::streambuf
 {
 public:
     QueueStreamBuf(LogRecordSink& sink, LogSeverity severity);
+    ~QueueStreamBuf() override;
 
 protected:
     std::streamsize xsputn(const char* characters, std::streamsize count) override;

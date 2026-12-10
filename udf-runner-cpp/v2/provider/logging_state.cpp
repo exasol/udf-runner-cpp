@@ -16,7 +16,7 @@ bool LogState::enqueue(LogRecord record)
     {
         return true;
     }
-    if (!this->queue.enqueue(std::move(record)))
+    if (!this->queue.enqueue(LogItem{std::move(record)}))
     {
         return false;
     }
@@ -29,9 +29,14 @@ bool LogState::is_enabled(const LogSeverity severity) const
     return this->filter.allows(severity);
 }
 
-bool LogState::try_dequeue(LogRecord& record)
+bool LogState::try_dequeue(LogItem& item)
 {
-    return this->queue.try_dequeue(record);
+    return this->queue.try_dequeue(item);
+}
+
+void LogState::wait_dequeue(LogItem& item)
+{
+    this->queue.wait_dequeue(item);
 }
 
 std::size_t LogState::close()
@@ -45,6 +50,11 @@ std::size_t LogState::close()
         active = this->active_commits.load(std::memory_order_acquire);
     }
     return this->accepted_records.load(std::memory_order_acquire);
+}
+
+bool LogState::enqueue_stop(const std::size_t accepted_record_count)
+{
+    return this->queue.enqueue(LogItem{Stop{accepted_record_count}});
 }
 
 LogState::CommitLease::CommitLease(LogState& state) : state(&state)

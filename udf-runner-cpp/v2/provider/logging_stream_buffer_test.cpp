@@ -74,6 +74,20 @@ TEST(QueueStreamBufTest, RetainsTextUntilFlush)
     EXPECT_EQ(sink.records[0].text, "partial");
 }
 
+TEST(QueueStreamBufTest, CommitsPendingTextWhenBufferIsDestroyed)
+{
+    RecordingLogRecordSink sink;
+    {
+        QueueStreamBuf buffer(sink, LogSeverity::Warning);
+        std::ostream stream(&buffer);
+
+        stream << "partial";
+    }
+
+    ASSERT_EQ(sink.records.size(), 1U);
+    EXPECT_EQ(sink.records[0].text, "partial");
+}
+
 TEST(QueueStreamBufTest, CombinesWritesBeforeRecordBoundary)
 {
     RecordingLogRecordSink sink;

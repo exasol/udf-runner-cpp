@@ -10,12 +10,10 @@ namespace
 {
 
     std::ostream& write_log_prefix(std::ostream& output,
-                                   const std::string_view severity,
                                    const std::source_location code_location)
     {
-        return output << '[' << severity << " '" << code_location.function_name()
-                      << "':" << code_location.line() << " threadId=" << std::this_thread::get_id()
-                      << "]: ";
+        return output << "['" << code_location.function_name() << "':" << code_location.line()
+                      << " threadId=" << std::this_thread::get_id() << "]: ";
     }
 
 } // namespace
@@ -42,7 +40,7 @@ void log_trace(exasol::udf::v2::provider::logging::LoggingProviderIf& logging_pr
                const std::source_location code_location)
 {
 #ifndef NDEBUG
-    write_log_prefix(logging_provider.verbose(), "VERBOSE", code_location) << message << std::endl;
+    write_log_prefix(logging_provider.verbose(), code_location) << message << std::endl;
 #else
     static_cast<void>(logging_provider);
     static_cast<void>(message);
@@ -54,28 +52,28 @@ void log_debug(exasol::udf::v2::provider::logging::LoggingProviderIf& logging_pr
                const std::string_view message,
                const std::source_location code_location)
 {
-    write_log_prefix(logging_provider.debug(), "DEBUG", code_location) << message << std::endl;
+    write_log_prefix(logging_provider.debug(), code_location) << message << std::endl;
 }
 
 void log_warning(exasol::udf::v2::provider::logging::LoggingProviderIf& logging_provider,
                  const std::string_view message,
                  const std::source_location code_location)
 {
-    write_log_prefix(logging_provider.warning(), "WARNING", code_location) << message << std::endl;
+    write_log_prefix(logging_provider.warning(), code_location) << message << std::endl;
 }
 
 void log_notice(exasol::udf::v2::provider::logging::LoggingProviderIf& logging_provider,
                 const std::string_view message,
                 const std::source_location code_location)
 {
-    write_log_prefix(logging_provider.notice(), "NOTICE", code_location) << message << std::endl;
+    write_log_prefix(logging_provider.notice(), code_location) << message << std::endl;
 }
 
 void log_error(exasol::udf::v2::provider::logging::LoggingProviderIf& logging_provider,
                const std::string_view message,
                const std::source_location code_location)
 {
-    write_log_prefix(logging_provider.error(), "ERROR", code_location) << message << std::endl;
+    write_log_prefix(logging_provider.error(), code_location) << message << std::endl;
 }
 
 FunctionTraceLog::FunctionTraceLog(

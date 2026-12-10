@@ -892,6 +892,16 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "logging_provider_test",
+    srcs = ["provider/logging_provider_test.cpp"],
+    copts = ["-std=c++23"],
+    deps = [
+        ":providers",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_library(
     name = "logging_utils",
     srcs = ["utils/log_utils.cpp"],

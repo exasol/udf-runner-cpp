@@ -1,10 +1,14 @@
 #ifndef EXASOL_UDF_V2_PROVIDER_LOGGING_PROVIDER_H
 #define EXASOL_UDF_V2_PROVIDER_LOGGING_PROVIDER_H
 
+#include <memory>
 #include <ostream>
+#include <thread>
 
 namespace exasol::udf::v2::provider::logging
 {
+
+class LogState;
 
 enum class LogSeverity
 {
@@ -69,6 +73,7 @@ class LoggingProvider final : public LoggingProviderIf
 {
 public:
     explicit LoggingProvider(LogFilter filter);
+    ~LoggingProvider() override;
 
     std::ostream& error() override;
     std::ostream& warning() override;
@@ -80,7 +85,8 @@ public:
     [[nodiscard]] bool isVerboseEnabled() const override;
 
 private:
-    LogFilter filter;
+    std::shared_ptr<LogState> state;
+    std::thread writer;
 };
 
 

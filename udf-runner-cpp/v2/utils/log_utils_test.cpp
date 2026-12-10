@@ -174,15 +174,18 @@ private:
 };
 #endif
 
-std::string capture_messages(LoggingProvider& provider)
+std::string capture_messages(LogFilter filter)
 {
     const auto location = std::source_location::current();
     testing::internal::CaptureStderr();
-    log_utils::log_error(provider, "error message", location);
-    log_utils::log_warning(provider, "warning message", location);
-    log_utils::log_notice(provider, "notice message", location);
-    log_utils::log_debug(provider, "debug message", location);
-    log_utils::log_trace(provider, "verbose message", location);
+    {
+        LoggingProvider provider(std::move(filter));
+        log_utils::log_error(provider, "error message", location);
+        log_utils::log_warning(provider, "warning message", location);
+        log_utils::log_notice(provider, "notice message", location);
+        log_utils::log_debug(provider, "debug message", location);
+        log_utils::log_trace(provider, "verbose message", location);
+    }
     return testing::internal::GetCapturedStderr();
 }
 
@@ -190,7 +193,7 @@ void expect_message(const std::string_view output,
                     const std::string_view severity,
                     const bool expected)
 {
-    const std::string prefix = "[" + std::string(severity) + " '";
+    const std::string prefix = "[" + std::string(severity) + "] ['";
     EXPECT_EQ(output.find(prefix) != std::string_view::npos, expected) << severity;
 }
 
@@ -199,7 +202,8 @@ TEST(LoggingProviderTest, EnablesEachConfiguredLevel)
     for (int level = 1; level <= 4; ++level)
     {
         const ScopedLogLevel environment(std::to_string(level).c_str());
-        LoggingProvider provider(create_log_filter_from_environment());
+        const LogFilter filter = create_log_filter_from_environment();
+        LoggingProvider provider(filter);
         EXPECT_EQ(provider.isNoticeEnabled(), level >= 2);
         EXPECT_EQ(provider.isDebugEnabled(), level >= 3);
 #ifndef NDEBUG
@@ -208,7 +212,7 @@ TEST(LoggingProviderTest, EnablesEachConfiguredLevel)
         EXPECT_FALSE(provider.isVerboseEnabled());
 #endif
 
-        const std::string output = capture_messages(provider);
+        const std::string output = capture_messages(filter);
         expect_message(output, "ERROR", true);
         expect_message(output, "WARNING", true);
         expect_message(output, "NOTICE", level >= 2);
@@ -275,32 +279,34 @@ TEST(LogUtilsTest, LazyMessagesRunOnlyForEnabledSeverities)
     for (int level = 1; level <= 4; ++level)
     {
         const ScopedLogLevel environment(std::to_string(level).c_str());
-        LoggingProvider provider(create_log_filter_from_environment());
         int notice_calls  = 0;
         int debug_calls   = 0;
         int verbose_calls = 0;
         testing::internal::CaptureStderr();
-        log_utils::log_notice_lazy_if_enabled(
-            provider,
-            [&notice_calls] {
-                ++notice_calls;
-                return std::string("notice");
-            },
-            location);
-        log_utils::log_debug_lazy_if_enabled(
-            provider,
-            [&debug_calls] {
-                ++debug_calls;
-                return std::string("debug");
-            },
-            location);
-        log_utils::log_trace_lazy_if_enabled(
-            provider,
-            [&verbose_calls] {
-                ++verbose_calls;
-                return std::string("verbose");
-            },
-            location);
+        {
+            LoggingProvider provider(create_log_filter_from_environment());
+            log_utils::log_notice_lazy_if_enabled(
+                provider,
+                [&notice_calls] {
+                    ++notice_calls;
+                    return std::string("notice");
+                },
+                location);
+            log_utils::log_debug_lazy_if_enabled(
+                provider,
+                [&debug_calls] {
+                    ++debug_calls;
+                    return std::string("debug");
+                },
+                location);
+            log_utils::log_trace_lazy_if_enabled(
+                provider,
+                [&verbose_calls] {
+                    ++verbose_calls;
+                    return std::string("verbose");
+                },
+                location);
+        }
         const std::string output = testing::internal::GetCapturedStderr();
         EXPECT_EQ(notice_calls, level >= 2);
         EXPECT_EQ(debug_calls, level >= 3);
@@ -319,9 +325,9 @@ TEST(LogUtilsTest, FunctionTraceUsesVerboseLevel)
     for (const char* level : {"3", "4"})
     {
         const ScopedLogLevel environment(level);
-        LoggingProvider provider(create_log_filter_from_environment());
         testing::internal::CaptureStderr();
         {
+            LoggingProvider provider(create_log_filter_from_environment());
             log_utils::FunctionTraceLog trace(provider, std::source_location::current());
         }
         const std::string output = testing::internal::GetCapturedStderr();

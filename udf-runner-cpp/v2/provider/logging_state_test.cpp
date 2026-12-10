@@ -4,16 +4,19 @@
 
 #include <ostream>
 #include <string>
+#include <variant>
 
 namespace
 {
 
 using exasol::udf::v2::provider::logging::LogFilter;
 using exasol::udf::v2::provider::logging::LogLevel;
+using exasol::udf::v2::provider::logging::LogItem;
 using exasol::udf::v2::provider::logging::LogRecord;
 using exasol::udf::v2::provider::logging::LogSeverity;
 using exasol::udf::v2::provider::logging::LogState;
 using exasol::udf::v2::provider::logging::QueueStreamBuf;
+using exasol::udf::v2::provider::logging::Stop;
 
 TEST(LogStateTest, EnqueuesEnabledRecord)
 {
@@ -21,8 +24,9 @@ TEST(LogStateTest, EnqueuesEnabledRecord)
 
     ASSERT_TRUE(state.enqueue({LogSeverity::Debug, "received frame"}));
 
-    LogRecord record{LogSeverity::Error, ""};
-    ASSERT_TRUE(state.try_dequeue(record));
+    LogItem item;
+    ASSERT_TRUE(state.try_dequeue(item));
+    const auto& record = std::get<LogRecord>(item);
     EXPECT_EQ(record.severity, LogSeverity::Debug);
     EXPECT_EQ(record.text, "received frame");
 }
@@ -33,8 +37,8 @@ TEST(LogStateTest, DiscardsDisabledRecordWithoutFailingProducer)
 
     EXPECT_TRUE(state.enqueue({LogSeverity::Debug, "disabled"}));
 
-    LogRecord record{LogSeverity::Error, ""};
-    EXPECT_FALSE(state.try_dequeue(record));
+    LogItem item;
+    EXPECT_FALSE(state.try_dequeue(item));
 }
 
 TEST(LogStateTest, ReceivesRecordCommittedByQueueStreamBuffer)
@@ -45,8 +49,9 @@ TEST(LogStateTest, ReceivesRecordCommittedByQueueStreamBuffer)
 
     stream << "received frame\n";
 
-    LogRecord record{LogSeverity::Error, ""};
-    ASSERT_TRUE(state.try_dequeue(record));
+    LogItem item;
+    ASSERT_TRUE(state.try_dequeue(item));
+    const auto& record = std::get<LogRecord>(item);
     EXPECT_EQ(record.severity, LogSeverity::Debug);
     EXPECT_EQ(record.text, "received frame");
 }
@@ -60,8 +65,8 @@ TEST(LogStateTest, DiscardsDisabledRecordCommittedByQueueStreamBuffer)
     stream << "disabled\n";
 
     EXPECT_TRUE(stream.good());
-    LogRecord record{LogSeverity::Error, ""};
-    EXPECT_FALSE(state.try_dequeue(record));
+    LogItem item;
+    EXPECT_FALSE(state.try_dequeue(item));
 }
 
 TEST(LogStateTest, CloseRejectsNewRecordsAndReturnsAcceptedCount)
@@ -72,10 +77,21 @@ TEST(LogStateTest, CloseRejectsNewRecordsAndReturnsAcceptedCount)
     EXPECT_EQ(state.close(), 1U);
     EXPECT_TRUE(state.enqueue({LogSeverity::Debug, "rejected"}));
 
-    LogRecord record{LogSeverity::Error, ""};
-    ASSERT_TRUE(state.try_dequeue(record));
-    EXPECT_EQ(record.text, "accepted");
-    EXPECT_FALSE(state.try_dequeue(record));
+    LogItem item;
+    ASSERT_TRUE(state.try_dequeue(item));
+    EXPECT_EQ(std::get<LogRecord>(item).text, "accepted");
+    EXPECT_FALSE(state.try_dequeue(item));
+}
+
+TEST(LogStateTest, EnqueuesStopWithAcceptedRecordCount)
+{
+    LogState state(LogFilter{LogLevel::Debug});
+
+    ASSERT_TRUE(state.enqueue_stop(3));
+
+    LogItem item;
+    ASSERT_TRUE(state.try_dequeue(item));
+    EXPECT_EQ(std::get<Stop>(item).accepted_records, 3U);
 }
 
 } // namespace

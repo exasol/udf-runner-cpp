@@ -1,5 +1,6 @@
 #include "logging_stream_buffer.hpp"
 
+#include <exception>
 #include <utility>
 
 namespace exasol::udf::v2::provider::logging
@@ -8,6 +9,14 @@ namespace exasol::udf::v2::provider::logging
 QueueStreamBuf::QueueStreamBuf(LogRecordSink& sink, const LogSeverity severity)
     : sink(sink), severity(severity)
 {
+}
+
+QueueStreamBuf::~QueueStreamBuf()
+{
+    if (this->sync() != 0)
+    {
+        std::terminate();
+    }
 }
 
 std::streamsize QueueStreamBuf::xsputn(const char* const characters, const std::streamsize count)

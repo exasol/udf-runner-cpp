@@ -1,14 +1,112 @@
 #include <exasol/udf/v2/provider/logging_provider.h>
 
+#include "logging_state.hpp"
+
 #include <cstdlib>
+#include <cstdio>
+#include <exception>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <streambuf>
+#include <string>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace exasol::udf::v2::provider::logging
 {
 
 namespace
 {
+    struct ThreadLocalLogStream final
+    {
+        ThreadLocalLogStream(std::shared_ptr<LogState> state, const LogSeverity severity)
+            : state(std::move(state)), severity(severity), buffer(*this->state, severity), stream(&buffer)
+        {
+        }
+
+        std::shared_ptr<LogState> state;
+        LogSeverity severity;
+        QueueStreamBuf buffer;
+        std::ostream stream;
+    };
+
+    std::ostream& thread_local_stream(const std::shared_ptr<LogState>& state,
+                                      const LogSeverity severity)
+    {
+        thread_local std::vector<std::unique_ptr<ThreadLocalLogStream>> streams;
+        for (const auto& candidate : streams)
+        {
+            if (candidate->state == state && candidate->severity == severity)
+            {
+                return candidate->stream;
+            }
+        }
+
+        streams.push_back(std::make_unique<ThreadLocalLogStream>(state, severity));
+        return streams.back()->stream;
+    }
+
+    const char* severity_label(const LogSeverity severity)
+    {
+        switch (severity)
+        {
+        case LogSeverity::Error:
+            return "ERROR";
+        case LogSeverity::Warning:
+            return "WARNING";
+        case LogSeverity::Notice:
+            return "NOTICE";
+        case LogSeverity::Debug:
+            return "DEBUG";
+        case LogSeverity::Verbose:
+            return "VERBOSE";
+        }
+        std::terminate();
+    }
+
+    void write_record(const LogRecord& record)
+    {
+        std::string line = "[";
+        line += severity_label(record.severity);
+        line += "] ";
+        line += record.text;
+        line += '\n';
+        std::cerr << line;
+    }
+
+    void writer_loop(const std::shared_ptr<LogState>& state)
+    {
+        std::size_t written_records = 0;
+        std::optional<std::size_t> expected_records;
+
+        while (!expected_records.has_value() || written_records < expected_records.value())
+        {
+            LogItem item;
+            state->wait_dequeue(item);
+            if (const auto* record = std::get_if<LogRecord>(&item); record != nullptr)
+            {
+                write_record(*record);
+                ++written_records;
+            }
+            else
+            {
+                expected_records = std::get<Stop>(item).accepted_records;
+            }
+        }
+    }
+
+    [[noreturn]] void terminate_after_stop_enqueue_failure()
+    {
+        static constexpr char message[] =
+            "fatal: logging shutdown signal could not be enqueued\n";
+        static_cast<void>(std::fwrite(message, 1, sizeof(message) - 1, stderr));
+        static_cast<void>(std::fflush(stderr));
+        std::terminate();
+    }
+
     LogLevel log_level_from_environment()
     {
         const char* value = std::getenv("UDF_LOG_LEVEL");
@@ -41,8 +139,8 @@ namespace
 
     std::ostream& disabled_stream()
     {
-        static NullBuffer buffer;
-        static std::ostream stream(&buffer);
+        thread_local NullBuffer buffer;
+        thread_local std::ostream stream(&buffer);
         return stream;
     }
 
@@ -74,49 +172,64 @@ LogFilter create_log_filter_from_environment()
     return LogFilter(log_level_from_environment());
 }
 
-LoggingProvider::LoggingProvider(LogFilter filter) : filter(filter)
+LoggingProvider::LoggingProvider(LogFilter filter)
+    : state(std::make_shared<LogState>(std::move(filter))), writer(writer_loop, state)
 {
+}
+
+LoggingProvider::~LoggingProvider()
+{
+    const std::size_t accepted_records = this->state->close();
+    if (!this->state->enqueue_stop(accepted_records))
+    {
+        terminate_after_stop_enqueue_failure();
+    }
+    this->writer.join();
 }
 
 std::ostream& LoggingProvider::warning()
 {
-    return std::cerr;
+    return thread_local_stream(this->state, LogSeverity::Warning);
 }
 
 std::ostream& LoggingProvider::error()
 {
-    return std::cerr;
+    return thread_local_stream(this->state, LogSeverity::Error);
 }
 
 std::ostream& LoggingProvider::notice()
 {
-    return this->isNoticeEnabled() ? std::cerr : disabled_stream();
+    return thread_local_stream(this->state, LogSeverity::Notice);
 }
 
 std::ostream& LoggingProvider::debug()
 {
-    return this->isDebugEnabled() ? std::cerr : disabled_stream();
+    return thread_local_stream(this->state, LogSeverity::Debug);
 }
 
 std::ostream& LoggingProvider::verbose()
 {
-    return this->isVerboseEnabled() ? std::cerr : disabled_stream();
+#ifndef NDEBUG
+    return thread_local_stream(this->state, LogSeverity::Verbose);
+#else
+    return disabled_stream();
+#endif
 }
 
 bool LoggingProvider::isNoticeEnabled() const
 {
-    return this->filter.allows(LogSeverity::Notice);
+    return this->state->is_enabled(LogSeverity::Notice);
 }
 
 bool LoggingProvider::isDebugEnabled() const
 {
-    return this->filter.allows(LogSeverity::Debug);
+    return this->state->is_enabled(LogSeverity::Debug);
 }
 
 bool LoggingProvider::isVerboseEnabled() const
 {
 #ifndef NDEBUG
-    return this->filter.allows(LogSeverity::Verbose);
+    return this->state->is_enabled(LogSeverity::Verbose);
 #else
     return false;
 #endif
