@@ -1,9 +1,12 @@
 # IncrementalReceiver Design
 
+## Context and goals
+
+### Purpose and scope
 This document specifies how `IncrementalReceiver` reads and decodes one inbound message. It owns message-stage
 orchestration and delegates frame and inline-buffer progress to factory-created readers. `InboundMessageReceiver`
 owns the per-message lifecycle; EventLoop owns the socket and converts exceptions to `ErrorInfo` at the inbound
-dispatch boundary. See the [read path design](event_loop_read_path_design.md) for dispatch, reader lifecycle, and
+dispatch boundary. See the [read path design](event_loop_read_path_design.md#inboundmessagereceiver) for dispatch, reader lifecycle, and
 inbound call handling. The [allocator-pool design](../allocator_pool_design.md#allocator-interfaces-and-buffer-release)
 defines allocator and buffer-release contracts.
 
@@ -12,7 +15,16 @@ size limits, and wire behavior. Reader failures propagate as exceptions: malform
 socket failures use `std::system_error`. Socket `EAGAIN` and `EWOULDBLOCK` are translated by the active reader to a
 `WouldBlock` result while preserving read progress.
 
-## Reader components
+
+## Constraints and strategy
+
+### Governing constraints
+Frame size limits, framing, and inline-buffer order follow the low-level protocol. Readers preserve partial progress
+across `WouldBlock` and propagate protocol and socket failures to EventLoop.
+
+## Structure
+
+### Reader components
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
@@ -22,105 +34,17 @@ socket failures use `std::system_error`. Socket `EAGAIN` and `EWOULDBLOCK` are t
 | `IncrementalInlineBufferReader` | Reads the planned inline buffers and constructs the typed inbound message | Allocator lease, decoder reference, decoded frame plan, partial buffers, and buffer-read progress |
 | `WireMessageDecoder` | Verifies frame metadata, plans inline buffers, and constructs typed inbound messages | No socket state |
 
-## Message data and ownership
+### Reader ownership structure
+The receiver creates frame and inline-buffer readers through its factory. Both readers use the decoder and message
+allocator lease while reading from EventLoop’s socket.
 
-`DecodedFramePlan` couples the verified frame with the inline-buffer sizes derived from its metadata. Each message uses
-one allocator lease. The frame allocation always retains a releaser so it can be returned through `Free`; received
-Arrow buffers retain the allocator only when it does not have global lifetime. `ReceivedInlineBuffers` declares the
-allocator owner before its buffer collection so buffers are destroyed first.
+![IncrementalReceiver ownership structure](diagrams/incremental_receiver_structure.svg)
 
-```cpp
-struct InlineBufferPlan {
-    std::vector<std::size_t> sizes; // Wire order; derived from verified frame metadata.
-};
+[Mermaid source](diagrams/incremental_receiver_structure.mmd)
 
-struct DecodedFramePlan {
-    std::shared_ptr<const protocol::DecodedFrame> frame;
-    InlineBufferPlan inline_buffers;
-};
+## Interfaces
 
-class Allocator;
-class MessageBufferReleaser;
-namespace arrow {
-class Buffer;
-}
-
-class ReceivedInlineBuffers final {
-public:
-    // Empty for global-lifetime allocators or when the collection has no buffers.
-    explicit ReceivedInlineBuffers(std::shared_ptr<MessageBufferReleaser> allocator_lifetime = {});
-    ~ReceivedInlineBuffers(); // Defined where arrow::Buffer is complete.
-
-    ReceivedInlineBuffers(const ReceivedInlineBuffers&) = delete;
-    ReceivedInlineBuffers& operator=(const ReceivedInlineBuffers&) = delete;
-    ReceivedInlineBuffers(ReceivedInlineBuffers&&) noexcept;
-    ReceivedInlineBuffers& operator=(ReceivedInlineBuffers&&) noexcept;
-
-    void push_back(std::unique_ptr<arrow::Buffer>&& buffer);
-    [[nodiscard]] std::size_t size() const noexcept;
-    [[nodiscard]] const arrow::Buffer& operator[](std::size_t index) const;
-
-private:
-    // Declared first so buffers are destroyed before their allocator lifetime owner.
-    std::shared_ptr<MessageBufferReleaser> allocator_lifetime_;
-    std::vector<std::unique_ptr<arrow::Buffer>> buffers_; // Wire order; one message allocator.
-};
-
-class WireMessageDecoder final {
-public:
-    // Throws ProtocolError when verification or metadata validation fails.
-    [[nodiscard]] DecodedFramePlan decode_frame(
-        std::shared_ptr<const std::uint8_t> bytes, std::size_t size) const;
-    // Throws ProtocolError when typed message construction fails.
-    [[nodiscard]] InboundMessage make_message(
-        std::shared_ptr<const protocol::DecodedFrame> frame, ReceivedInlineBuffers buffers) const;
-};
-
-struct FrameBufferDeleter {
-    // Always retained so frame storage is returned through Free, including for global allocators.
-    std::shared_ptr<MessageBufferReleaser> releaser;
-    std::int64_t size;
-    std::int64_t alignment;
-
-    void operator()(std::uint8_t* bytes) const {
-        releaser->Free(bytes, size, alignment);
-    }
-};
-
-namespace protocol {
-class DecodedFrame {
-public:
-    // Takes ownership of verified frame storage without copying it.
-    [[nodiscard]] static std::shared_ptr<const DecodedFrame> decode(
-        std::shared_ptr<const std::uint8_t> bytes, std::size_t size);
-
-    // Existing callers may use this overload; it copies the supplied bytes.
-    [[nodiscard]] static std::shared_ptr<const DecodedFrame> decode(
-        std::span<const std::uint8_t> bytes);
-
-    [[nodiscard]] const Frame& frame() const {
-        return *GetFrame(bytes_.get());
-    }
-
-private:
-    DecodedFrame(std::shared_ptr<const std::uint8_t> bytes, std::size_t size);
-    std::shared_ptr<const std::uint8_t> bytes_;
-    std::size_t size_;
-};
-} // namespace protocol
-
-struct MessageAllocatorLease {
-    std::shared_ptr<Allocator> allocator;
-    bool allocator_has_global_lifetime;
-};
-
-```
-
-`DecodedFrame::decode(bytes, size)` takes ownership of verified allocator-backed frame storage without copying. The
-span overload remains available for callers that need copy semantics. The frame deleter records the original size and
-alignment and calls the retained releaser's `Free` method.
-
-## Reader interfaces and orchestration
+### Reader interfaces and orchestration
 
 The helper factory receives the lease and a borrowed decoder reference. It fully initializes each reader at creation,
 so neither reader needs a `begin()` method. The frame reader is created when a message starts. Once it returns a
@@ -345,7 +269,9 @@ change call state.
 `InboundMessageReceiver` performs no socket I/O; `WireMessageDecoder` performs no socket I/O; each reader coordinates
 one socket-read phase with its corresponding decode phase.
 
-## IncrementalReceiver message sequence
+## Behavior
+
+### IncrementalReceiver message sequence
 
 The [IncrementalReceiver message sequence](diagrams/event_loop_incremental_receiver_sequence.mmd) shows the orchestration for
 one message: creating each reader through the factory and calling it. Reader-internal socket, allocation, and decode
@@ -353,16 +279,123 @@ steps are shown in the separate detail sequences below.
 
 ![IncrementalReceiver reads one message](diagrams/event_loop_incremental_receiver_sequence.svg)
 
-### IncrementalFrameReader sequence
+#### IncrementalFrameReader sequence
 
 The [frame-reader sequence](diagrams/event_loop_incremental_frame_reader_sequence.mmd) shows prefix and body progress,
 allocation after prefix validation, frame decoding, and the reader's `WouldBlock` and EOF outcomes.
 
 ![IncrementalFrameReader reads and decodes one frame](diagrams/event_loop_incremental_frame_reader_sequence.svg)
 
-### IncrementalInlineBufferReader sequence
+#### IncrementalInlineBufferReader sequence
 
 The [inline-buffer-reader sequence](diagrams/event_loop_incremental_inline_buffer_reader_sequence.mmd) shows vectorized reads
 over the remaining buffer spans, progress updates after partial reads, and typed message construction.
 
 ![IncrementalInlineBufferReader reads buffers and constructs a message](diagrams/event_loop_incremental_inline_buffer_reader_sequence.svg)
+
+## Cross-cutting concepts and decisions
+
+### Message data and ownership
+
+`DecodedFramePlan` couples the verified frame with the inline-buffer sizes derived from its metadata. Each message uses
+one allocator lease. The frame allocation always retains a releaser so it can be returned through `Free`; received
+Arrow buffers retain the allocator only when it does not have global lifetime. `ReceivedInlineBuffers` declares the
+allocator owner before its buffer collection so buffers are destroyed first.
+
+```cpp
+struct InlineBufferPlan {
+    std::vector<std::size_t> sizes; // Wire order; derived from verified frame metadata.
+};
+
+struct DecodedFramePlan {
+    std::shared_ptr<const protocol::DecodedFrame> frame;
+    InlineBufferPlan inline_buffers;
+};
+
+class Allocator;
+class MessageBufferReleaser;
+namespace arrow {
+class Buffer;
+}
+
+class ReceivedInlineBuffers final {
+public:
+    // Empty for global-lifetime allocators or when the collection has no buffers.
+    explicit ReceivedInlineBuffers(std::shared_ptr<MessageBufferReleaser> allocator_lifetime = {});
+    ~ReceivedInlineBuffers(); // Defined where arrow::Buffer is complete.
+
+    ReceivedInlineBuffers(const ReceivedInlineBuffers&) = delete;
+    ReceivedInlineBuffers& operator=(const ReceivedInlineBuffers&) = delete;
+    ReceivedInlineBuffers(ReceivedInlineBuffers&&) noexcept;
+    ReceivedInlineBuffers& operator=(ReceivedInlineBuffers&&) noexcept;
+
+    void push_back(std::unique_ptr<arrow::Buffer>&& buffer);
+    [[nodiscard]] std::size_t size() const noexcept;
+    [[nodiscard]] const arrow::Buffer& operator[](std::size_t index) const;
+
+private:
+    // Declared first so buffers are destroyed before their allocator lifetime owner.
+    std::shared_ptr<MessageBufferReleaser> allocator_lifetime_;
+    std::vector<std::unique_ptr<arrow::Buffer>> buffers_; // Wire order; one message allocator.
+};
+
+class WireMessageDecoder final {
+public:
+    // Throws ProtocolError when verification or metadata validation fails.
+    [[nodiscard]] DecodedFramePlan decode_frame(
+        std::shared_ptr<const std::uint8_t> bytes, std::size_t size) const;
+    // Throws ProtocolError when typed message construction fails.
+    [[nodiscard]] InboundMessage make_message(
+        std::shared_ptr<const protocol::DecodedFrame> frame, ReceivedInlineBuffers buffers) const;
+};
+
+struct FrameBufferDeleter {
+    // Always retained so frame storage is returned through Free, including for global allocators.
+    std::shared_ptr<MessageBufferReleaser> releaser;
+    std::int64_t size;
+    std::int64_t alignment;
+
+    void operator()(std::uint8_t* bytes) const {
+        releaser->Free(bytes, size, alignment);
+    }
+};
+
+namespace protocol {
+class DecodedFrame {
+public:
+    // Takes ownership of verified frame storage without copying it.
+    [[nodiscard]] static std::shared_ptr<const DecodedFrame> decode(
+        std::shared_ptr<const std::uint8_t> bytes, std::size_t size);
+
+    // Existing callers may use this overload; it copies the supplied bytes.
+    [[nodiscard]] static std::shared_ptr<const DecodedFrame> decode(
+        std::span<const std::uint8_t> bytes);
+
+    [[nodiscard]] const Frame& frame() const {
+        return *GetFrame(bytes_.get());
+    }
+
+private:
+    DecodedFrame(std::shared_ptr<const std::uint8_t> bytes, std::size_t size);
+    std::shared_ptr<const std::uint8_t> bytes_;
+    std::size_t size_;
+};
+} // namespace protocol
+
+struct MessageAllocatorLease {
+    std::shared_ptr<Allocator> allocator;
+    bool allocator_has_global_lifetime;
+};
+
+```
+
+`DecodedFrame::decode(bytes, size)` takes ownership of verified allocator-backed frame storage without copying. The
+span overload remains available for callers that need copy semantics. The frame deleter records the original size and
+alignment and calls the retained releaser's `Free` method.
+
+## Quality and risks
+
+### Reader failure handling
+Malformed frames and invalid metadata propagate as `ProtocolError`; socket failures propagate as `std::system_error`.
+EventLoop converts either failure at the inbound dispatch boundary, and destroying the active reader releases partial
+message storage.

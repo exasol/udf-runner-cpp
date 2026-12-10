@@ -1,0 +1,8 @@
+flowchart LR
+    Socket[EventLoop socket] -->|bytes| Receiver[InboundMessageReceiver]
+    Receiver -->|complete typed message| Loop[EventLoop validation and dispatch]
+    Receiver -->|per-message reader| Incremental[IncrementalReceiver]
+    Incremental --> Decoder[WireMessageDecoder]
+    Loop -->|verified inbound entry| Queue[InboundQueue]
+    Queue -->|message or terminal result| Context[Context]
+    Loop -->|call registration, credit, retirement| Sender[OutboundMessageSender]

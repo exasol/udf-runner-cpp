@@ -1,0 +1,8 @@
+flowchart LR
+    Selector[OutboundMessageSelector] --> Controls[Stream-0 control FIFO]
+    Selector --> Calls[Active call-state map]
+    Selector --> Ready[SendReadyCallQueue]
+    Calls --> CallState[CallOutboundState]
+    CallState --> ControlsByCall[Pending call controls]
+    CallState --> SendQueue[RecordBatchSendQueue]
+    SendQueue --> Batches[Queued batches and send budget]

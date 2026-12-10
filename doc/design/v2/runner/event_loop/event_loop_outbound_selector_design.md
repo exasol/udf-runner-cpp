@@ -1,12 +1,24 @@
 # EventLoop Outbound Selector Design
 
+## Context and goals
+
+### Purpose and scope
 This document specifies the concrete outbound selector and its per-call state. The selector contract
 (`OutboundMessageSelectorInterface`, `SelectedOutbound`, and `RecordBatchSlice`) is defined in the
 [EventLoop write path design](event_loop_write_path_design.md#outboundmessageselectorinterface). Shared EventLoop state
-and readiness orchestration are described in the [design overview](event_loop_design_overview.md). The low-level
+and readiness orchestration are described in the [design overview](event_loop_design_overview.md#state-and-thread-access). The low-level
 protocol and data-stream rules linked here remain authoritative for wire behavior.
 
-## Selector components
+
+## Constraints and strategy
+
+### Governing constraints
+The low-level protocol defines wire order and send-budget rules. The selector chooses only among admitted messages and
+uses the configured batch-slice limit independently of the protocol frame limit.
+
+## Structure
+
+### Selector components
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
@@ -17,126 +29,7 @@ protocol and data-stream rules linked here remain authoritative for wire behavio
 | `SendReadyCallQueue` | Queues call IDs that may have a selectable message, without duplicate entries | FIFO of ready call IDs |
 | `RecordBatchSendQueueInterface` | Owns pending batches, peer send-budget accounting, and row-aligned slicing progress for one call | Queued batches and slicing/accounting state |
 
-## Selector responsibilities and ownership
-
-The production `OutboundMessageSelector` implements `OutboundMessageSelectorInterface`. For a nonzero stream, the
-selector chooses a ready call ID and that call's state chooses its message. `next()` returns a `SelectedOutbound`
-variant. Each alternative carries its stream ID, including the per-call queue's ID on `RecordBatchSlice`.
-
-The selector owns the stream-0 control FIFO and one `CallOutboundStateInterface` object for each active nonzero call.
-It stores accepted stream-0 messages in the control FIFO and routes call messages by their bound stream ID to the active
-call state. `OutboundMessageSelector::admit()` then marks the call ready when appropriate. An accepted local opening
-builder registers its call state before the selector admits that builder. A message for a call ID whose state was
-already retired is debug-logged and discarded; admission does not recreate the state. Admission and
-`RecordBatchSendQueueInterface::enqueue_batch()` are infallible for Context-accepted messages.
-
-The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
-grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
-selector to its caller. The corresponding inbound processing publishes it to Context. The selector ignores credit for a
-retired call. `available_budget()` is an admission-accounting value, not a send-readiness test. The
-[data-stream rules](../../protocol/low_level/data_stream.md#send-budget-and-resetrow_id) govern credit and the first
-batch; [stream management](../stream_management.md) governs call identity.
-
-## Selector implementation
-
-`OutboundMessageSelector` stores `max_record_batch_slice_bytes` and passes the configured limit to the call-state
-factory for every newly created state. The production factory creates `CallOutboundState`; selector tests inject mock
-states configured with the same limit. Each call state uses its stored limit when requesting row-aligned slices. The
-limit caps the sum of record-batch buffer bytes in a slice and is separate from the protocol's serialized FlatBuffer
-frame-length limit, which excludes trailing inline buffers
-([message layering](../../protocol/low_level/protocol.md#message-layering)). For an inbound call,
-`EventLoop` registers the state after validating a new `OpenCall` and before applying credit from that message.
-`retire_call(stream_id)` removes the ready entry and destroys the state on `CloseCall`; the selector stores only active
-states. The factory closes over construction dependencies, so `EventLoop` neither creates nor receives a
-`CallOutboundState` reference.
-
-```cpp
-class CallOutboundStateInterface;
-
-using CallOutboundStateFactory =
-    std::function<std::unique_ptr<CallOutboundStateInterface>(std::uint64_t stream_id,
-                                                              std::uint64_t max_record_batch_slice_bytes)>;
-
-class CallOutboundStateInterface {
-public:
-    explicit CallOutboundStateInterface(std::uint64_t max_record_batch_slice_bytes)
-        : max_record_batch_slice_bytes_(max_record_batch_slice_bytes) {}
-    virtual ~CallOutboundStateInterface() = default;
-    virtual void admit(OutboundMessage&& message) = 0;
-    virtual std::uint32_t add_peer_credit(std::uint32_t bytes) = 0;
-    virtual bool has_candidate() const noexcept = 0;
-    virtual bool has_pending_work() const noexcept = 0;
-    // Returns only CallMessage or RecordBatchSlice alternatives defined by the write path contract.
-    virtual std::optional<SelectedOutbound> next_message() = 0;
-
-protected:
-    const std::uint64_t max_record_batch_slice_bytes_;
-};
-
-class OutboundMessageSelector final : public OutboundMessageSelectorInterface {
-public:
-    OutboundMessageSelector(std::uint64_t max_record_batch_slice_bytes,
-                            CallOutboundStateFactory make_call_state);
-    void register_call(std::uint64_t stream_id) override;
-    void admit(OutboundMessage&& message) override;
-    std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes) override;
-    std::optional<SelectedOutbound> next() override;
-    void retire_call(std::uint64_t stream_id) override;
-
-private:
-    bool has_pending_call_work() const noexcept;
-    std::uint64_t max_record_batch_slice_bytes_;
-    CallOutboundStateFactory make_call_state_;
-    std::unordered_map<std::uint64_t, std::unique_ptr<CallOutboundStateInterface>> calls_;
-    std::deque<ControlMessage> stream_zero_controls_;
-    SendReadyCallQueue ready_calls_;
-};
-```
-
-## Admission sequences
-
-The shared enqueue handoff to the selector is described in the
-[write path design](event_loop_write_path_design.md#outboundmessageselectorinterface). These diagrams show the
-selector's admission details.
-
-**Admit an opening call** ([Mermaid source](diagrams/event_loop_outbound_open_call_sequence.mmd)) registers the call state before
-admitting its opening builder.
-
-![Admit an opening call](diagrams/event_loop_outbound_open_call_sequence.svg)
-
-**Admit a later call message** ([Mermaid source](diagrams/event_loop_outbound_call_message_sequence.mmd)) routes it to a
-registered call state and discards it if that state was retired.
-
-![Admit a later call message](diagrams/event_loop_outbound_call_message_sequence.svg)
-
-## Choosing the next call
-
-`SendReadyCallQueue` is a FIFO of IDs with at most one entry per call. Selector admission and credit delegation mark
-an affected call ready. `next()` first selects the front stream-0 control, if one is eligible. Otherwise it pops call
-IDs until a state reports `has_candidate()`, invokes that state's `next_message()`, and returns its `SelectedOutbound`
-variant. The call state uses its stored `max_record_batch_slice_bytes` when requesting a batch slice. A call state
-returns only the `CallMessage` or `RecordBatchSlice` alternatives; the selector returns `ControlMessage` for stream-0
-selections. It does not inspect call-control fragments or call `RecordBatchSendQueueInterface`. After a selected call
-message it requeues the call at the tail if its state still has a candidate. A state that returns no message because it
-is blocked is not requeued until new work or credit arrives. Each call receives one frame opportunity per visit, and a
-selection attempt examines no more call IDs than were ready when it began.
-
-**Select the next outbound message** ([Mermaid source](diagrams/event_loop_outbound_next_sequence.mmd)) shows stream-0 priority,
-ready-call selection, call-state selection, and row-aligned batch slicing.
-
-![Select the next outbound message](diagrams/event_loop_outbound_next_sequence.svg)
-
-A call-7 batch B blocked on credit does not prevent that call's later independent `Reset` R from being selected by
-`CallOutboundState`; after credit arrives, B's next slice becomes selectable. If calls 7 and 9 remain ready, the
-selector alternates their IDs while stream 0 is empty.
-
-### CloseConnection barrier
-
-The stream-0 FIFO has priority over ready calls, except that its front `CloseConnection` waits for all previously
-accepted call work. The selector checks `has_pending_work()` on its call states for that barrier and continues to serve
-ready calls while it waits. Sustained ordinary stream-0 traffic can delay calls.
-
-## CallOutboundState
+### CallOutboundState
 
 `CallOutboundState` is a separate scheduler-side class implementing `CallOutboundStateInterface`. It owns one call's
 outbound schema, a FIFO of pending call-control fragments, one `RecordBatchSendQueueInterface`, and local close
@@ -256,3 +149,142 @@ only on the selected mock. `CallOutboundState` tests use a stateful send-queue f
 reaches each slice request, credit blocking, pending-control priority over batch slices, schema-before-batch ordering,
 close-after-queue-drain behavior, splitting mixed `CallMessage` values, and move-only ownership of each control
 fragment and batch.
+
+### Selector ownership structure
+The selector owns stream-0 controls, active call states, and ready-call ordering. Each call state owns its controls and
+record-batch send queue.
+
+![Outbound selector ownership structure](diagrams/outbound_selector_structure.svg)
+
+[Mermaid source](diagrams/outbound_selector_structure.mmd)
+
+## Interfaces
+
+### Selector implementation
+
+`OutboundMessageSelector` stores `max_record_batch_slice_bytes` and passes the configured limit to the call-state
+factory for every newly created state. The production factory creates `CallOutboundState`; selector tests inject mock
+states configured with the same limit. Each call state uses its stored limit when requesting row-aligned slices. The
+limit caps the sum of record-batch buffer bytes in a slice and is separate from the protocol's serialized FlatBuffer
+frame-length limit, which excludes trailing inline buffers
+([message layering](../../protocol/low_level/protocol.md#message-layering)). For an inbound call,
+`EventLoop` registers the state after validating a new `OpenCall` and before applying credit from that message.
+`retire_call(stream_id)` removes the ready entry and destroys the state on `CloseCall`; the selector stores only active
+states. The factory closes over construction dependencies, so `EventLoop` neither creates nor receives a
+`CallOutboundState` reference.
+
+```cpp
+class CallOutboundStateInterface;
+
+using CallOutboundStateFactory =
+    std::function<std::unique_ptr<CallOutboundStateInterface>(std::uint64_t stream_id,
+                                                              std::uint64_t max_record_batch_slice_bytes)>;
+
+class CallOutboundStateInterface {
+public:
+    explicit CallOutboundStateInterface(std::uint64_t max_record_batch_slice_bytes)
+        : max_record_batch_slice_bytes_(max_record_batch_slice_bytes) {}
+    virtual ~CallOutboundStateInterface() = default;
+    virtual void admit(OutboundMessage&& message) = 0;
+    virtual std::uint32_t add_peer_credit(std::uint32_t bytes) = 0;
+    virtual bool has_candidate() const noexcept = 0;
+    virtual bool has_pending_work() const noexcept = 0;
+    // Returns only CallMessage or RecordBatchSlice alternatives defined by the write path contract.
+    virtual std::optional<SelectedOutbound> next_message() = 0;
+
+protected:
+    const std::uint64_t max_record_batch_slice_bytes_;
+};
+
+class OutboundMessageSelector final : public OutboundMessageSelectorInterface {
+public:
+    OutboundMessageSelector(std::uint64_t max_record_batch_slice_bytes,
+                            CallOutboundStateFactory make_call_state);
+    void register_call(std::uint64_t stream_id) override;
+    void admit(OutboundMessage&& message) override;
+    std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes) override;
+    std::optional<SelectedOutbound> next() override;
+    void retire_call(std::uint64_t stream_id) override;
+
+private:
+    bool has_pending_call_work() const noexcept;
+    std::uint64_t max_record_batch_slice_bytes_;
+    CallOutboundStateFactory make_call_state_;
+    std::unordered_map<std::uint64_t, std::unique_ptr<CallOutboundStateInterface>> calls_;
+    std::deque<ControlMessage> stream_zero_controls_;
+    SendReadyCallQueue ready_calls_;
+};
+```
+
+## Behavior
+
+### Admission sequences
+
+The shared enqueue handoff to the selector is described in the
+[write path design](event_loop_write_path_design.md#outboundmessageselectorinterface). These diagrams show the
+selector's admission details.
+
+**Admit an opening call** ([Mermaid source](diagrams/event_loop_outbound_open_call_sequence.mmd)) registers the call state before
+admitting its opening builder.
+
+![Admit an opening call](diagrams/event_loop_outbound_open_call_sequence.svg)
+
+**Admit a later call message** ([Mermaid source](diagrams/event_loop_outbound_call_message_sequence.mmd)) routes it to a
+registered call state and discards it if that state was retired.
+
+![Admit a later call message](diagrams/event_loop_outbound_call_message_sequence.svg)
+
+### Choosing the next call
+
+`SendReadyCallQueue` is a FIFO of IDs with at most one entry per call. Selector admission and credit delegation mark
+an affected call ready. `next()` first selects the front stream-0 control, if one is eligible. Otherwise it pops call
+IDs until a state reports `has_candidate()`, invokes that state's `next_message()`, and returns its `SelectedOutbound`
+variant. The call state uses its stored `max_record_batch_slice_bytes` when requesting a batch slice. A call state
+returns only the `CallMessage` or `RecordBatchSlice` alternatives; the selector returns `ControlMessage` for stream-0
+selections. It does not inspect call-control fragments or call `RecordBatchSendQueueInterface`. After a selected call
+message it requeues the call at the tail if its state still has a candidate. A state that returns no message because it
+is blocked is not requeued until new work or credit arrives. Each call receives one frame opportunity per visit, and a
+selection attempt examines no more call IDs than were ready when it began.
+
+**Select the next outbound message** ([Mermaid source](diagrams/event_loop_outbound_next_sequence.mmd)) shows stream-0 priority,
+ready-call selection, call-state selection, and row-aligned batch slicing.
+
+![Select the next outbound message](diagrams/event_loop_outbound_next_sequence.svg)
+
+A call-7 batch B blocked on credit does not prevent that call's later independent `Reset` R from being selected by
+`CallOutboundState`; after credit arrives, B's next slice becomes selectable. If calls 7 and 9 remain ready, the
+selector alternates their IDs while stream 0 is empty.
+
+#### CloseConnection barrier
+
+The stream-0 FIFO has priority over ready calls, except that its front `CloseConnection` waits for all previously
+accepted call work. The selector checks `has_pending_work()` on its call states for that barrier and continues to serve
+ready calls while it waits. Sustained ordinary stream-0 traffic can delay calls.
+
+## Cross-cutting concepts and decisions
+
+### Selector responsibilities and ownership
+
+The production `OutboundMessageSelector` implements `OutboundMessageSelectorInterface`. For a nonzero stream, the
+selector chooses a ready call ID and that call's state chooses its message. `next()` returns a `SelectedOutbound`
+variant. Each alternative carries its stream ID, including the per-call queue's ID on `RecordBatchSlice`.
+
+The selector owns the stream-0 control FIFO and one `CallOutboundStateInterface` object for each active nonzero call.
+It stores accepted stream-0 messages in the control FIFO and routes call messages by their bound stream ID to the active
+call state. `OutboundMessageSelector::admit()` then marks the call ready when appropriate. An accepted local opening
+builder registers its call state before the selector admits that builder. A message for a call ID whose state was
+already retired is debug-logged and discarded; admission does not recreate the state. Admission and
+`RecordBatchSendQueueInterface::enqueue_batch()` are infallible for Context-accepted messages.
+
+The selector delegates verified peer credit to the appropriate state's `add_peer_credit()`. The state passes the
+grant to `RecordBatchSendQueueInterface::add_send_budget()` and returns the debt-reconciled allowance through the
+selector to its caller. The corresponding inbound processing publishes it to Context. The selector ignores credit for a
+retired call. `available_budget()` is an admission-accounting value, not a send-readiness test. The
+[data-stream rules](../../protocol/low_level/data_stream.md#send-budget-and-resetrow_id) govern credit and the first
+batch; [stream management](../stream_management.md) governs call identity.
+
+## Quality and risks
+
+### Selector verification
+Tests exercise a real selector with mock call states and a stateful send-queue fake for per-call transitions. Coverage
+includes retirement, blocked batches, fairness, stream-0 priority, and the `CloseConnection` barrier.

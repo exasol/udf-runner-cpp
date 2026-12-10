@@ -29,8 +29,8 @@ each queue. The two queues are the cross-thread boundary. The outbound queue is 
 `WaitableQueue<SpscQueue<OutboundMessage>>`;
 its eventfd lets the event loop wait for either outbound work or socket readiness. The inbound queue is an
 `InboundQueue` class that owns the blocking queue, inbound message draining, terminal-result classification, and the
-Context-side terminal-result latch. The [InboundQueue design](inbound_queue_design.md) defines this contract and its
-producer/consumer ownership.
+Context-side terminal-result latch. The [InboundQueue design](inbound_queue_design.md#waiting-and-draining) defines
+this contract and its producer/consumer ownership.
 
 `EventLoop` directly uses each `Context`'s allocator pool for inbound message storage. The pool contract, allocator
 interfaces, and message-buffer release ownership are defined in the [allocator pool design](allocator_pool_design.md).
@@ -72,8 +72,8 @@ timer wakeup to the loop. A timer wakeup has no readiness events and lets the lo
 deadlines. The scheduler owns waiting and registration refresh, while the loop owns socket and queue behavior.
 
 Socket framing, receive and send ordering, and transport failure handling are specified in the
-[EventLoop design overview](event_loop/event_loop_design_overview.md). The scheduler passes readiness events or timer
-wakeups to the loop and refreshes its registrations from the loop's descriptor snapshot.
+[EventLoop design overview](event_loop/event_loop_design_overview.md#eventloop-readiness-methods). The scheduler passes
+readiness events or timer wakeups to the loop and refreshes its registrations from the loop's descriptor snapshot.
 
 ## Dedicated-thread lifecycle
 
@@ -113,8 +113,7 @@ deadline expiry. `InboundQueue::dequeue_messages()` drains verified messages and
 The queue latches any observed terminal result and returns it from subsequent waits, so terminal results never appear
 in a protocol message batch. `EventLoop::wait_until()` and `EventLoop::dequeue_inbound_messages()` delegate to these
 Context-side operations; the scheduler publishes messages and terminal results through the queue's producer-side
-operations. See the [InboundQueue design](inbound_queue_design.md) for its wait, drain, and
-latching behavior.
+operations. See the [InboundQueue design](inbound_queue_design.md#waiting-and-draining) for its wait, drain, and latching behavior.
 
 The conceptual Context-facing interface is:
 

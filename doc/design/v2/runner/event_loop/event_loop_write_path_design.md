@@ -1,11 +1,23 @@
 # EventLoop Write Path Design
 
+## Context and goals
+
+### Purpose and scope
 This document describes outbound message admission, sender coordination, encoding, and transmission. Concrete selector
-scheduling and per-call state are described in the [outbound selector design](event_loop_outbound_selector_design.md).
-Shared EventLoop state and readiness orchestration are described in the [design overview](event_loop_design_overview.md).
+scheduling and per-call state are described in the [outbound selector design](event_loop_outbound_selector_design.md#choosing-the-next-call).
+Shared EventLoop state and readiness orchestration are described in the [design overview](event_loop_design_overview.md#eventloop-readiness-methods).
 The low-level protocol and data-stream rules linked there remain authoritative for wire behavior.
 
-## Write path components
+
+## Constraints and strategy
+
+### Governing constraints
+The low-level protocol defines message encoding and frame limits. EventLoop owns the socket; the sender owns selection
+and transmission progress while the selector owns admission scheduling.
+
+## Structure
+
+### Write path components
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
@@ -17,44 +29,9 @@ The low-level protocol and data-stream rules linked there remain authoritative f
 | `SocketActiveTransmissionFactory` | Implements the factory interface and creates socket-bound transmissions | Borrowed socket reference |
 | `ActiveTransmissionInterface` (implemented by `ActiveTransmission`) | Encodes its selected message during construction, then reports completion or would-block and throws other socket failures | Shared `EncodedTransmission`, borrowed frame view and socket reference, segment index, and byte offset |
 
-## EventLoop outbound dispatch
+## Interfaces
 
-The overview calls these private helpers after inbound processing. Outbound queue admission precedes transmission:
-
-`admit_outbound_messages()` drains the eventfd when reported ready, then admits all queued messages until the queue is
-empty or a terminal error is stored:
-
-```cpp
-void EventLoop::admit_outbound_messages(bool notification_ready) {
-    if (notification_ready) drain_outbound_notification_until_would_block();
-    OutboundMessage message;
-    while (!has_terminal_error() && outbound_queue_.try_dequeue(message)) {
-        outbound_sender_.admit(std::move(message));
-    }
-}
-```
-
-`EventLoop` asks `OutboundMessageSender` to write after queue admission. The sender tries a newly selected message
-immediately, even without socket-writable readiness; it resumes an existing transmission only when the socket was
-reported writable. It completes one frame before selecting another, and runs until the socket would block or no
-message is selectable. The sender has no separate per-dispatch byte budget:
-
-```cpp
-void EventLoop::write_outbound_until_would_block(bool socket_writable) {
-    if (has_terminal_error()) return;
-    try {
-        outbound_sender_.write_until_would_block(socket_writable);
-    } catch (const std::system_error& error) {
-        store_first_error({"IO_ERROR", error.what()});
-    } catch (const std::exception& error) {
-        store_first_error({"INTERNAL_ERROR", error.what()});
-    } catch (...) {
-        store_first_error({"INTERNAL_ERROR", "unknown outbound failure"});
-    }
-}
-```
-
-## OutboundMessageSender
+### OutboundMessageSender
 
 `OutboundMessageSender` is the only EventLoop-facing owner of outbound selection and transmission state. EventLoop
 forwards admitted messages, call registration and retirement, and verified peer credit to it. Its write operation
@@ -226,7 +203,7 @@ reports `WouldBlock` for `EAGAIN` or `EWOULDBLOCK` while retaining its progress;
 operation. EventLoop converts propagated exceptions to `ErrorInfo` at this outbound boundary and stores the first
 terminal error.
 
-## OutboundMessageSelectorInterface
+### OutboundMessageSelectorInterface
 
 `OutboundMessageSender` owns an `OutboundMessageSelectorInterface` and forwards admitted messages, call registration,
 peer credit, and call retirement through it. The interface returns one selected outbound variant at a time. The sender
@@ -234,12 +211,12 @@ passes that value and its reusable encoder to the active-transmission factory; `
 `WireMessageEncoder` directly during construction and then writes the resulting transmission before the sender requests
 another selection.
 The production implementation and its scheduling rules are specified in the
-[outbound selector design](event_loop_outbound_selector_design.md).
+[outbound selector design](event_loop_outbound_selector_design.md#choosing-the-next-call).
 
 The sender hides the selector interface and `SelectedOutbound` from EventLoop. Each selected alternative carries its
 stream ID, including the per-call queue's ID on `RecordBatchSlice`.
 
-### Selector boundary types
+#### Selector boundary types
 
 ```cpp
 class OutboundMessageSelectorInterface {
@@ -254,7 +231,7 @@ public:
 ```
 
 Selector admission, scheduling, and the per-call state implementation are described in the
-[outbound selector design](event_loop_outbound_selector_design.md), alongside the selector-specific diagrams. The
+[outbound selector design](event_loop_outbound_selector_design.md#choosing-the-next-call), alongside the selector-specific diagrams. The
 shared enqueue handoff and sender transmission remain here:
 
 **Enqueue an outbound builder** ([Mermaid source](diagrams/event_loop_outbound_enqueue_sequence.mmd)) shows the shared handoff
@@ -278,7 +255,54 @@ message once and retains the returned shared pointer, frame view, and inline-buf
 Encoder tests verify that a new encode succeeds after the previous shared pointer expires and that a live prior pointer
 triggers the always-on assertion before the builder is reused.
 
-## Close, failure, and ownership
+## Behavior
+
+### EventLoop outbound dispatch
+
+The overview calls these private helpers after inbound processing. Outbound queue admission precedes transmission:
+
+`admit_outbound_messages()` drains the eventfd when reported ready, then admits all queued messages until the queue is
+empty or a terminal error is stored:
+
+```cpp
+void EventLoop::admit_outbound_messages(bool notification_ready) {
+    if (notification_ready) drain_outbound_notification_until_would_block();
+    OutboundMessage message;
+    while (!has_terminal_error() && outbound_queue_.try_dequeue(message)) {
+        outbound_sender_.admit(std::move(message));
+    }
+}
+```
+
+`EventLoop` asks `OutboundMessageSender` to write after queue admission. The sender tries a newly selected message
+immediately, even without socket-writable readiness; it resumes an existing transmission only when the socket was
+reported writable. It completes one frame before selecting another, and runs until the socket would block or no
+message is selectable. The sender has no separate per-dispatch byte budget:
+
+```cpp
+void EventLoop::write_outbound_until_would_block(bool socket_writable) {
+    if (has_terminal_error()) return;
+    try {
+        outbound_sender_.write_until_would_block(socket_writable);
+    } catch (const std::system_error& error) {
+        store_first_error({"IO_ERROR", error.what()});
+    } catch (const std::exception& error) {
+        store_first_error({"INTERNAL_ERROR", error.what()});
+    } catch (...) {
+        store_first_error({"INTERNAL_ERROR", "unknown outbound failure"});
+    }
+}
+```
+
+## Cross-cutting concepts and decisions
+
+### Transmission lifetime
+The active transmission owns inline buffers and progress while borrowing frame bytes from the sender’s encoder. The
+sender completes or abandons that transmission before encoding another message, keeping the borrowed frame view valid.
+
+## Quality and risks
+
+### Close, failure, and ownership
 
 A selected frame is serialized into the sender-owned `WireMessageEncoder` builder by `ActiveTransmission` during
 construction. `EncodedTransmission` carries a borrowed view of those finished frame bytes, the length prefix, and the

@@ -1,0 +1,5 @@
+flowchart LR
+    Scheduler[EventLoop scheduler] -->|verified messages or terminal result| Entries[InboundQueue FIFO]
+    Entries -->|wait and drain| Context[Context]
+    Context -->|terminal result observed| Latch[Context-thread terminal latch]
+    Latch -->|returned by later waits| Context

@@ -1,0 +1,5 @@
+flowchart LR
+    Producer[SPSC producer] -->|enqueue| Queue[Moodycamel blocking queue]
+    Queue -->|blocking dequeue stages one item| Staged[Wrapper staged entry]
+    Staged -->|try_dequeue consumes first| Consumer[SPSC consumer]
+    Queue -->|try_dequeue when no staged item| Consumer

@@ -1,0 +1,11 @@
+flowchart LR
+    Receiver[IncrementalReceiver] -->|creates| FrameReader[IncrementalFrameReader]
+    FrameReader -->|decoded frame plan| Factory[IncrementalBufferReadersFactory]
+    Factory -->|creates after frame completion| BufferReader[IncrementalInlineBufferReader]
+    FrameReader --> Decoder[WireMessageDecoder]
+    BufferReader --> Decoder
+    Lease[MessageAllocatorLease] --> Factory
+    Lease --> FrameReader
+    Lease --> BufferReader
+    FrameReader -->|reads partial bytes| Socket[EventLoop socket]
+    BufferReader -->|reads inline buffers| Socket
