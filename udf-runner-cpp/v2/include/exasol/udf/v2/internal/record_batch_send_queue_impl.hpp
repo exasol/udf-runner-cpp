@@ -45,10 +45,8 @@ private:
     std::uint64_t slice_size_bytes_;
     // Budget returned to the context and still available for later enqueues.
     std::uint64_t available_budget_{};
-    // Budget already consumed by enqueued batches and available to send their rows.
-    std::uint64_t queued_send_budget_{};
-    // Enqueued value bytes not covered by available_budget_; new peer credit pays this first.
-    std::uint64_t queued_debt_{};
+    std::uint64_t queued_batch_budget_bytes_{};
+    std::uint64_t queued_batch_debt_bytes_{};
     // Tracks whether the first nonempty batch has been enqueued for the no-credit exemption.
     bool first_batch_enqueued_{};
 };

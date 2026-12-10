@@ -21,9 +21,9 @@ void RecordBatchSendQueueImpl::enqueue_batch(
     const bool is_first_batch        = has_rows && !first_batch_enqueued_;
     if (has_rows && !is_first_batch)
     {
-        queued_debt_ += record_batch_value_size_bytes - consumed_budget_bytes;
+        queued_batch_debt_bytes_ += record_batch_value_size_bytes - consumed_budget_bytes;
     }
-    queued_send_budget_ += consumed_budget_bytes;
+    queued_batch_budget_bytes_ += consumed_budget_bytes;
 
     pending_batches_.push_back({.record_batch    = record_batch,
                                 .next_row        = 0,
@@ -39,9 +39,9 @@ void RecordBatchSendQueueImpl::enqueue_batch(
 std::uint32_t RecordBatchSendQueueImpl::add_send_budget(const std::uint32_t budget_bytes) noexcept
 {
     auto remaining_credit = static_cast<std::uint64_t>(budget_bytes);
-    const auto debt_paid  = std::min(remaining_credit, queued_debt_);
-    queued_debt_ -= debt_paid;
-    queued_send_budget_ += debt_paid;
+    const auto debt_paid  = std::min(remaining_credit, queued_batch_debt_bytes_);
+    queued_batch_debt_bytes_ -= debt_paid;
+    queued_batch_budget_bytes_ += debt_paid;
     remaining_credit -= debt_paid;
 
     const auto max_budget   = std::numeric_limits<std::uint64_t>::max();
@@ -67,7 +67,7 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
 
     const auto slice_limit          = pending_batch.is_first_batch
                                           ? slice_size_bytes_
-                                          : std::min(slice_size_bytes_, queued_send_budget_);
+                                          : std::min(slice_size_bytes_, queued_batch_budget_bytes_);
     const auto row_value_size_bytes = [&](const std::int64_t row) {
         return row_value_size_calculator_.calculate_row_value_size_bytes(record_batch, row);
     };
@@ -104,12 +104,13 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
     const bool is_end_of_group = is_final_slice && pending_batch.is_end_of_group;
     auto record_batch_slice    = pending_batch.record_batch->Slice(first_row, slice_rows);
 
-    const auto consumed_budget = std::min(slice_buffer_bytes, queued_send_budget_);
-    queued_send_budget_ -= consumed_budget;
+    const auto consumed_budget = std::min(slice_buffer_bytes, queued_batch_budget_bytes_);
+    queued_batch_budget_bytes_ -= consumed_budget;
     if (!pending_batch.is_first_batch)
     {
-        const auto forgiven_debt = std::min(slice_buffer_bytes - consumed_budget, queued_debt_);
-        queued_debt_ -= forgiven_debt;
+        const auto forgiven_debt =
+            std::min(slice_buffer_bytes - consumed_budget, queued_batch_debt_bytes_);
+        queued_batch_debt_bytes_ -= forgiven_debt;
     }
 
     if (is_final_slice)
