@@ -16,6 +16,9 @@ namespace
 {
 
 using exasol::udf::v2::provider::logging::LoggingProvider;
+using exasol::udf::v2::provider::logging::LogFilter;
+using exasol::udf::v2::provider::logging::LogLevel;
+using exasol::udf::v2::provider::logging::create_log_filter_from_environment;
 namespace log_utils = exasol::udf::v2::utils::logging;
 
 class ScopedLogLevel final
@@ -196,7 +199,7 @@ TEST(LoggingProviderTest, EnablesEachConfiguredLevel)
     for (int level = 1; level <= 4; ++level)
     {
         const ScopedLogLevel environment(std::to_string(level).c_str());
-        LoggingProvider provider;
+        LoggingProvider provider(create_log_filter_from_environment());
         EXPECT_EQ(provider.isNoticeEnabled(), level >= 2);
         EXPECT_EQ(provider.isDebugEnabled(), level >= 3);
 #ifndef NDEBUG
@@ -225,7 +228,7 @@ TEST(LoggingProviderTest, DefaultsToLevelOneForMissingOrInvalidValues)
          std::initializer_list<const char*>{nullptr, "", "0", "5", "2x", " 3", "-1"})
     {
         const ScopedLogLevel environment(value);
-        LoggingProvider provider;
+        LoggingProvider provider(create_log_filter_from_environment());
         EXPECT_FALSE(provider.isNoticeEnabled());
         EXPECT_FALSE(provider.isDebugEnabled());
         EXPECT_FALSE(provider.isVerboseEnabled());
@@ -235,20 +238,30 @@ TEST(LoggingProviderTest, DefaultsToLevelOneForMissingOrInvalidValues)
 TEST(LoggingProviderTest, KeepsLevelSelectedAtConstruction)
 {
     const ScopedLogLevel first_level("2");
-    LoggingProvider original;
+    LoggingProvider original(create_log_filter_from_environment());
     {
         const ScopedLogLevel second_level("4");
         EXPECT_TRUE(original.isNoticeEnabled());
         EXPECT_FALSE(original.isDebugEnabled());
-        LoggingProvider updated;
+        LoggingProvider updated(create_log_filter_from_environment());
         EXPECT_TRUE(updated.isDebugEnabled());
     }
+}
+
+TEST(LoggingProviderTest, UsesFilterPassedToConstructor)
+{
+    const ScopedLogLevel environment("1");
+    LoggingProvider provider(LogFilter{LogLevel::Debug});
+
+    EXPECT_TRUE(provider.isNoticeEnabled());
+    EXPECT_TRUE(provider.isDebugEnabled());
+    EXPECT_FALSE(provider.isVerboseEnabled());
 }
 
 TEST(LoggingProviderTest, DiscardsWritesToDisabledStreams)
 {
     const ScopedLogLevel environment("1");
-    LoggingProvider provider;
+    LoggingProvider provider(create_log_filter_from_environment());
     testing::internal::CaptureStderr();
     provider.notice() << "notice" << std::endl;
     provider.debug() << "debug" << std::endl;
@@ -262,7 +275,7 @@ TEST(LogUtilsTest, LazyMessagesRunOnlyForEnabledSeverities)
     for (int level = 1; level <= 4; ++level)
     {
         const ScopedLogLevel environment(std::to_string(level).c_str());
-        LoggingProvider provider;
+        LoggingProvider provider(create_log_filter_from_environment());
         int notice_calls  = 0;
         int debug_calls   = 0;
         int verbose_calls = 0;
@@ -306,7 +319,7 @@ TEST(LogUtilsTest, FunctionTraceUsesVerboseLevel)
     for (const char* level : {"3", "4"})
     {
         const ScopedLogLevel environment(level);
-        LoggingProvider provider;
+        LoggingProvider provider(create_log_filter_from_environment());
         testing::internal::CaptureStderr();
         {
             log_utils::FunctionTraceLog trace(provider, std::source_location::current());

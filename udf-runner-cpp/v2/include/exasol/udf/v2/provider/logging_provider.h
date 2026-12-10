@@ -6,6 +6,38 @@
 namespace exasol::udf::v2::provider::logging
 {
 
+enum class LogSeverity
+{
+    Error,
+    Warning,
+    Notice,
+    Debug,
+    Verbose
+};
+
+enum class LogLevel
+{
+    Error = 1,
+    Notice,
+    Debug,
+    Verbose
+};
+
+/** Immutable severity filter for a logging provider. */
+class LogFilter final
+{
+public:
+    explicit LogFilter(LogLevel level);
+
+    [[nodiscard]] bool allows(LogSeverity severity) const;
+
+private:
+    LogLevel level;
+};
+
+/** Creates a filter from UDF_LOG_LEVEL. Unset or invalid values select Error. */
+[[nodiscard]] LogFilter create_log_filter_from_environment();
+
 /**
  Abstract interface for severity-specific log streams.
  Disabled streams discard output.
@@ -31,13 +63,12 @@ public:
 };
 
 /**
- * Writes enabled messages to stderr. Reads UDF_LOG_LEVEL at construction.
- * Unset or invalid values use level 1. Verbose logging is disabled in release builds.
+ * Writes enabled messages to stderr. Verbose logging is disabled in release builds.
  */
 class LoggingProvider final : public LoggingProviderIf
 {
 public:
-    LoggingProvider();
+    explicit LoggingProvider(LogFilter filter);
 
     std::ostream& error() override;
     std::ostream& warning() override;
@@ -49,7 +80,7 @@ public:
     [[nodiscard]] bool isVerboseEnabled() const override;
 
 private:
-    int level;
+    LogFilter filter;
 };
 
 
