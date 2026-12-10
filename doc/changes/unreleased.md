@@ -29,6 +29,7 @@ n/a
 
 ## Refactorings
 
+* Disabled Aspect ruleset usage telemetry
 * #170: Restricted borrowed Arrow record-batch access to the RecordBatchAccess friend class
 * #117: Specified pool-safe ownership and conversion between ArrowArrayWrapper and RecordBatchWrapper
 * #125: Added a Lima-derived Podman build container for reproducible v2 Bazel builds, pinned to Bazel 8.9.0
