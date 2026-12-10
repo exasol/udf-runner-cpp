@@ -31,7 +31,7 @@ using AssertionTerminator = std::function<void()>;
 } // namespace exasol::udf::v2::detail
 
 // Wrap the macro in one statement so it is safe to use in if/else control flow.
-#define EXASOL_UDF_ASSERT(condition)                                                       \
+#define EXASOL_UDF_ASSERT_ALWAYS(condition)                                                \
     do                                                                                     \
     {                                                                                      \
         if (!(condition))                                                                  \
@@ -40,3 +40,13 @@ using AssertionTerminator = std::function<void()>;
                                                          std::source_location::current()); \
         }                                                                                  \
     } while (false)
+
+#ifndef NDEBUG
+#define EXASOL_UDF_ASSERT(condition) EXASOL_UDF_ASSERT_ALWAYS(condition)
+#else
+// Keep the argument out of the expansion so it is not evaluated in release builds.
+#define EXASOL_UDF_ASSERT(condition) \
+    do                               \
+    {                                \
+    } while (false)
+#endif

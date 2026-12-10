@@ -22,7 +22,7 @@ namespace
 ControlMessageViewImpl::ControlMessageViewImpl(std::shared_ptr<const protocol::DecodedFrame> frame)
     : decoded_frame_(std::move(frame))
 {
-    EXASOL_UDF_ASSERT(decoded_frame_ != nullptr);
+    EXASOL_UDF_ASSERT_ALWAYS(decoded_frame_ != nullptr);
 }
 
 std::uint64_t ControlMessageViewImpl::stream_id() const noexcept

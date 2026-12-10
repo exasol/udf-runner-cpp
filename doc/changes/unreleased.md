@@ -3,7 +3,7 @@
 
 ## Bug Fixes
 
-n/a
+- #174: Made debug assertions inactive under `NDEBUG` and added an always-on assertion variant; audited existing v2 assertion call sites.
 
 ## Features / Enhancements
 
