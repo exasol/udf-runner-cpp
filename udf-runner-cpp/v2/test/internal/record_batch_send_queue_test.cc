@@ -304,7 +304,7 @@ TEST_F(RecordBatchSendQueueTest, NullRowsDoNotChargeValidityBitmapBytes)
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, LargeStringAndDictionaryUseTheirRowCosts)
+TEST_F(RecordBatchSendQueueTest, LargeStringUsesItsRowCosts)
 {
     arrow::LargeStringBuilder large_string_builder;
     ASSERT_TRUE(large_string_builder.Append("a").ok());
@@ -313,24 +313,9 @@ TEST_F(RecordBatchSendQueueTest, LargeStringAndDictionaryUseTheirRowCosts)
     std::shared_ptr<arrow::Array> large_string_array;
     ASSERT_TRUE(large_string_builder.Finish(&large_string_array).ok());
 
-    arrow::Int8Builder index_builder;
-    ASSERT_TRUE(index_builder.AppendValues({0, 1, 0}).ok());
-    std::shared_ptr<arrow::Array> indices;
-    ASSERT_TRUE(index_builder.Finish(&indices).ok());
-    arrow::StringBuilder dictionary_builder;
-    ASSERT_TRUE(dictionary_builder.Append("first").ok());
-    ASSERT_TRUE(dictionary_builder.Append("second").ok());
-    std::shared_ptr<arrow::Array> dictionary;
-    ASSERT_TRUE(dictionary_builder.Finish(&dictionary).ok());
-    auto dictionary_array = arrow::DictionaryArray::FromArrays(
-        arrow::dictionary(arrow::int8(), arrow::utf8()), indices, dictionary);
-    ASSERT_TRUE(dictionary_array.ok());
-
-    auto batch = arrow::RecordBatch::Make(
-        arrow::schema(
-            {arrow::field("large_string", arrow::large_utf8()),
-             arrow::field("dictionary", arrow::dictionary(arrow::int8(), arrow::utf8()))}),
-        3, {large_string_array, dictionary_array.ValueOrDie()});
+    auto batch =
+        arrow::RecordBatch::Make(arrow::schema({arrow::field("large_string", arrow::large_utf8())}),
+                                 3, {large_string_array});
     enqueue(queue(), batch, true);
 
     expect_all_rows_dequeued(queue(), 3);

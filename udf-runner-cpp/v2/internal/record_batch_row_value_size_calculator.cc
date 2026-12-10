@@ -3,11 +3,11 @@
 #include <exasol/udf/v2/assert.hpp>
 
 #include <arrow/array.h>
-#include <arrow/array/data.h>
-#include <arrow/array/array_dict.h>
+#include <arrow/array/array_binary.h>
 
-#include <cstddef>
-#include <utility>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
 
 namespace exasol::udf::v2::internal
 {
@@ -16,62 +16,88 @@ namespace
 
     std::uint64_t row_value_size_bytes(const arrow::Array& array, std::int64_t row);
 
-    template <typename Offset>
-    std::pair<std::int64_t, std::int64_t> value_range(const arrow::Array& array,
-                                                      const std::int64_t row) noexcept
+    [[noreturn]] void throw_unsupported_type(const arrow::Array& array)
     {
-        const auto* offsets = array.data()->buffers[1]->data_as<Offset>();
-        const auto index    = array.offset() + row;
-        return {static_cast<std::int64_t>(offsets[index]),
-                static_cast<std::int64_t>(offsets[index + 1])};
+        throw std::invalid_argument("unsupported Arrow type for value size calculation: " +
+                                    array.type()->ToString());
     }
 
-    std::int64_t get_dictionary_index(const arrow::Array& array, const std::int64_t row) noexcept
+    template <typename BinaryArray>
+    const BinaryArray& binary_array(const arrow::Array& array)
     {
-        const auto dictionary_array = arrow::DictionaryArray(array.data());
-        return dictionary_array.GetValueIndex(row);
+        if (const auto* typed_array = dynamic_cast<const BinaryArray*>(&array))
+        {
+            return *typed_array;
+        }
+        throw_unsupported_type(array);
+    }
+
+    template <typename BinaryArray>
+    std::uint64_t row_binary_value_size_bytes(const arrow::Array& array, const std::int64_t row)
+    {
+        return sizeof(std::int32_t) +
+               static_cast<std::uint64_t>(binary_array<BinaryArray>(array).value_length(row));
+    }
+
+    template <typename BinaryArray>
+    std::uint64_t batch_binary_value_size_bytes(const BinaryArray& array)
+    {
+        const auto null_count      = array.null_count();
+        const auto non_null_values = static_cast<std::uint64_t>(array.length() - null_count);
+        auto value_bytes           = static_cast<std::uint64_t>(array.total_values_length());
+        if (null_count > 0)
+        {
+            for (auto row = std::int64_t{0}; row < array.length(); ++row)
+            {
+                if (array.IsNull(row))
+                {
+                    value_bytes -= static_cast<std::uint64_t>(array.value_length(row));
+                }
+            }
+        }
+        return value_bytes + non_null_values * sizeof(std::int32_t);
     }
 
     std::uint64_t row_value_size_bytes(const arrow::Array& array, const std::int64_t row)
     {
-        if (array.IsNull(row))
+        const auto type_id = array.type_id();
+        if (type_id == arrow::Type::NA)
         {
             return 0;
         }
-
-        const auto type_id = array.type_id();
         if (type_id == arrow::Type::DICTIONARY)
         {
-            const auto index      = get_dictionary_index(array, row);
-            const auto dictionary = arrow::MakeArray(array.data()->dictionary);
-            return row_value_size_bytes(*dictionary, index);
+            throw_unsupported_type(array);
         }
 
         const auto width = array.type()->byte_width();
         if (width > 0)
         {
-            return static_cast<std::uint64_t>(width);
+            return array.IsNull(row) ? 0 : static_cast<std::uint64_t>(width);
         }
 
         switch (type_id)
         {
             case arrow::Type::BOOL:
-                return 1;
+                return array.IsNull(row) ? 0 : 1;
             case arrow::Type::STRING:
+                return array.IsNull(row)
+                           ? 0
+                           : row_binary_value_size_bytes<arrow::StringArray>(array, row);
             case arrow::Type::BINARY:
+                return array.IsNull(row)
+                           ? 0
+                           : row_binary_value_size_bytes<arrow::BinaryArray>(array, row);
             case arrow::Type::LARGE_STRING:
+                return array.IsNull(row)
+                           ? 0
+                           : row_binary_value_size_bytes<arrow::LargeStringArray>(array, row);
             case arrow::Type::LARGE_BINARY:
-            {
-                const auto range = type_id == arrow::Type::STRING || type_id == arrow::Type::BINARY
-                                       ? value_range<std::int32_t>(array, row)
-                                       : value_range<std::int64_t>(array, row);
-                const auto value_size = static_cast<std::uint64_t>(range.second - range.first);
-                // ZMQ includes the four-byte string length prefix in its budget.
-                return sizeof(std::int32_t) + value_size;
-            }
+                return array.IsNull(row)
+                           ? 0
+                           : row_binary_value_size_bytes<arrow::LargeBinaryArray>(array, row);
             default:
-                EXASOL_UDF_ASSERT(false);
-                return 0;
+                throw_unsupported_type(array);
         }
     }
 
@@ -92,9 +118,50 @@ std::uint64_t calculate_record_batch_row_value_size_bytes(const arrow::RecordBat
 std::uint64_t calculate_record_batch_value_size_bytes(const arrow::RecordBatch& record_batch)
 {
     auto total = std::uint64_t{0};
-    for (auto row = std::int64_t{0}; row < record_batch.num_rows(); ++row)
+    for (const auto& column : record_batch.columns())
     {
-        total += calculate_record_batch_row_value_size_bytes(record_batch, row);
+        const auto& array = *column;
+        const auto non_null_values =
+            static_cast<std::uint64_t>(array.length() - array.null_count());
+        const auto type_id = array.type_id();
+        if (type_id == arrow::Type::NA)
+        {
+            continue;
+        }
+        if (type_id == arrow::Type::DICTIONARY)
+        {
+            throw_unsupported_type(array);
+        }
+
+        const auto width = array.type()->byte_width();
+        if (width > 0)
+        {
+            total += non_null_values * static_cast<std::uint64_t>(width);
+            continue;
+        }
+
+        switch (array.type_id())
+        {
+            case arrow::Type::BOOL:
+                total += non_null_values;
+                break;
+            case arrow::Type::STRING:
+                total += batch_binary_value_size_bytes(binary_array<arrow::StringArray>(array));
+                break;
+            case arrow::Type::BINARY:
+                total += batch_binary_value_size_bytes(binary_array<arrow::BinaryArray>(array));
+                break;
+            case arrow::Type::LARGE_STRING:
+                total +=
+                    batch_binary_value_size_bytes(binary_array<arrow::LargeStringArray>(array));
+                break;
+            case arrow::Type::LARGE_BINARY:
+                total +=
+                    batch_binary_value_size_bytes(binary_array<arrow::LargeBinaryArray>(array));
+                break;
+            default:
+                throw_unsupported_type(array);
+        }
     }
     return total;
 }

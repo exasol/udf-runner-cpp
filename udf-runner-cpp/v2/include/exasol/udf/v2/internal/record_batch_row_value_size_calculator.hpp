@@ -8,6 +8,7 @@ namespace exasol::udf::v2::internal
 {
 
 /// Calculates logical value payload bytes for supported scalar values in each row.
+/// Throws std::invalid_argument for dictionary, nested, or other unsupported Arrow types.
 class RecordBatchRowValueSizeCalculatorInterface
 {
 public:
@@ -30,8 +31,8 @@ protected:
 };
 
 /// Counts fixed-width value bytes and string payloads with their four-byte
-/// length prefixes. Null markers and Arrow metadata are excluded. Nested Arrow
-/// types are unsupported.
+/// length prefixes. Null markers and Arrow metadata are excluded.
+/// Throws std::invalid_argument for dictionary, nested, or other unsupported Arrow types.
 [[nodiscard]] std::uint64_t calculate_record_batch_row_value_size_bytes(
     const arrow::RecordBatch& record_batch, std::int64_t row);
 

@@ -3,41 +3,15 @@
 #include <arrow/api.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace exasol::udf::v2::internal
 {
-
-namespace
-{
-
-    template <typename IndexBuilder>
-    void expect_dictionary_value_size()
-    {
-        IndexBuilder index_builder;
-        ASSERT_TRUE(index_builder.Append(0).ok());
-        std::shared_ptr<arrow::Array> indices;
-        ASSERT_TRUE(index_builder.Finish(&indices).ok());
-
-        arrow::StringBuilder dictionary_builder;
-        ASSERT_TRUE(dictionary_builder.Append("value").ok());
-        std::shared_ptr<arrow::Array> dictionary;
-        ASSERT_TRUE(dictionary_builder.Finish(&dictionary).ok());
-
-        const auto dictionary_type = arrow::dictionary(indices->type(), arrow::utf8());
-        const auto dictionary_array =
-            arrow::DictionaryArray::FromArrays(dictionary_type, indices, dictionary);
-        ASSERT_TRUE(dictionary_array.ok());
-        const auto batch =
-            arrow::RecordBatch::Make(arrow::schema({arrow::field("value", dictionary_type)}), 1,
-                                     {dictionary_array.ValueOrDie()});
-
-        EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 0), 9);
-    }
-
-} // namespace
 
 TEST(RecordBatchRowValueSizeCalculatorTest, CountsValuesAndStringPrefixesButNoArrowMetadata)
 {
@@ -69,41 +43,30 @@ TEST(RecordBatchRowValueSizeCalculatorTest, CountsValuesAndStringPrefixesButNoAr
     EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 36);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, CountsDictionaryValuesInsteadOfIndices)
+TEST(RecordBatchRowValueSizeCalculatorTest, RejectsDictionaryTypes)
 {
     arrow::Int8Builder index_builder;
-    ASSERT_TRUE(index_builder.AppendValues({0, 1}).ok());
+    ASSERT_TRUE(index_builder.Append(0).ok());
     std::shared_ptr<arrow::Array> indices;
     ASSERT_TRUE(index_builder.Finish(&indices).ok());
 
     arrow::StringBuilder dictionary_builder;
     ASSERT_TRUE(dictionary_builder.Append("a").ok());
-    ASSERT_TRUE(dictionary_builder.Append("long").ok());
     std::shared_ptr<arrow::Array> dictionary;
     ASSERT_TRUE(dictionary_builder.Finish(&dictionary).ok());
 
-    const auto dictionary_array = arrow::DictionaryArray::FromArrays(
-        arrow::dictionary(arrow::int8(), arrow::utf8()), indices, dictionary);
+    const auto dictionary_type = arrow::dictionary(arrow::int8(), arrow::utf8());
+    const auto dictionary_array =
+        arrow::DictionaryArray::FromArrays(dictionary_type, indices, dictionary);
     ASSERT_TRUE(dictionary_array.ok());
-    const auto batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("value", arrow::dictionary(arrow::int8(), arrow::utf8()))}), 2,
-        {dictionary_array.ValueOrDie()});
+    const auto batch =
+        arrow::RecordBatch::Make(arrow::schema({arrow::field("value", dictionary_type)}), 1,
+                                 {dictionary_array.ValueOrDie()});
 
-    EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 0), 5);
-    EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 1), 8);
-    EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 13);
-}
-
-TEST(RecordBatchRowValueSizeCalculatorTest, SupportsEveryIntegerDictionaryIndexType)
-{
-    expect_dictionary_value_size<arrow::Int8Builder>();
-    expect_dictionary_value_size<arrow::UInt8Builder>();
-    expect_dictionary_value_size<arrow::Int16Builder>();
-    expect_dictionary_value_size<arrow::UInt16Builder>();
-    expect_dictionary_value_size<arrow::Int32Builder>();
-    expect_dictionary_value_size<arrow::UInt32Builder>();
-    expect_dictionary_value_size<arrow::Int64Builder>();
-    expect_dictionary_value_size<arrow::UInt64Builder>();
+    EXPECT_THROW(static_cast<void>(calculate_record_batch_row_value_size_bytes(*batch, 0)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(calculate_record_batch_value_size_bytes(*batch)),
+                 std::invalid_argument);
 }
 
 TEST(RecordBatchRowValueSizeCalculatorTest, CountsBinaryAndLargeStringPayloads)
@@ -132,27 +95,22 @@ TEST(RecordBatchRowValueSizeCalculatorTest, CountsBinaryAndLargeStringPayloads)
     EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 0), 19);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, NullDictionaryEntryHasNoValueCost)
+TEST(RecordBatchRowValueSizeCalculatorTest, ExcludesBinaryPayloadSpansForNullRows)
 {
-    arrow::Int8Builder index_builder;
-    ASSERT_TRUE(index_builder.Append(0).ok());
-    std::shared_ptr<arrow::Array> indices;
-    ASSERT_TRUE(index_builder.Finish(&indices).ok());
+    const std::array<std::int32_t, 3> offsets = {0, 1, 4};
+    const auto offset_buffer                  = arrow::Buffer::FromString(
+        std::string(reinterpret_cast<const char*>(offsets.data()), sizeof(offsets)));
+    const auto validity_buffer = arrow::Buffer::FromString(std::string(1, '\x01'));
+    const auto value_buffer    = arrow::Buffer::FromString("abcd");
+    const auto data  = arrow::ArrayData::Make(arrow::binary(), 2,
+                                              {validity_buffer, offset_buffer, value_buffer}, 1);
+    const auto array = arrow::MakeArray(data);
+    const auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("value", arrow::binary())}), 2, {array});
 
-    arrow::StringBuilder dictionary_builder;
-    ASSERT_TRUE(dictionary_builder.AppendNull().ok());
-    std::shared_ptr<arrow::Array> dictionary;
-    ASSERT_TRUE(dictionary_builder.Finish(&dictionary).ok());
-
-    const auto dictionary_type = arrow::dictionary(arrow::int8(), arrow::utf8());
-    const auto dictionary_array =
-        arrow::DictionaryArray::FromArrays(dictionary_type, indices, dictionary);
-    ASSERT_TRUE(dictionary_array.ok());
-    const auto batch =
-        arrow::RecordBatch::Make(arrow::schema({arrow::field("value", dictionary_type)}), 1,
-                                 {dictionary_array.ValueOrDie()});
-
-    EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 0), 0);
+    EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 0), 5);
+    EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 1), 0);
+    EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 5);
 }
 
 TEST(RecordBatchRowValueSizeCalculatorTest, EmptySchemaHasNoRowValueCost)
@@ -188,7 +146,10 @@ TEST(RecordBatchRowValueSizeCalculatorTest, RejectsNestedValues)
     const auto batch = arrow::RecordBatch::Make(
         arrow::schema({arrow::field("value", arrow::list(arrow::int64()))}), 1, {std::move(array)});
 
-    EXPECT_DEATH(static_cast<void>(calculate_record_batch_row_value_size_bytes(*batch, 0)), ".*");
+    EXPECT_THROW(static_cast<void>(calculate_record_batch_row_value_size_bytes(*batch, 0)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(calculate_record_batch_value_size_bytes(*batch)),
+                 std::invalid_argument);
 }
 
 } // namespace exasol::udf::v2::internal
