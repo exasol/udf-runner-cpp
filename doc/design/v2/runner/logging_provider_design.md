@@ -151,6 +151,7 @@ bool QueueStreamBuf::commit_record()
     if (state_->is_enabled(severity_)) {
         LogRecord record{severity_, std::move(pending_)};
         if (!state_->enqueue(*lease, std::move(record))) {
+            pending_.clear();
             return false;
         }
     }
@@ -165,6 +166,12 @@ and `sync()` returns `-1`. The associated `std::ostream` therefore sets
 it. A false return from `enqueue()` is an allocation failure, not a normal
 dropped record, and is handled explicitly through that stream failure path.
 
+`pending_` is cleared before that failure is returned. The record has already
+been moved out of it, and the stream is entering a failed state; retaining an
+unspecified moved-from buffer would neither support a reliable retry nor
+preserve a message. The provider therefore never retries an allocation failure
+or emits the same partial record later.
+
 `try_begin_commit()` returns a `CommitLease` only while the state remains open.
 The lease calls `end_commit()` in its destructor, including when filtering,
 record construction, or enqueueing returns early or throws. No caller manually
@@ -176,6 +183,26 @@ holds the lease, it first enqueues the record and increments
 the count unchanged. The lease keeps the commit active until both operations
 are complete, so shutdown cannot observe a final count that is out of sync with
 the queue.
+
+```cpp
+bool LogState::enqueue(CommitLease& lease, LogRecord record)
+{
+    assert(lease.belongs_to(*this));
+
+    // A lease admits this commit even if shutdown closes the state afterwards.
+    // Shutdown waits for the lease to end before taking its final count.
+    if (!queue.enqueue(std::move(record))) {
+        return false; // allocation failure
+    }
+    accepted_records.fetch_add(1, std::memory_order_release);
+    return true;
+}
+```
+
+An already closed state produces no `CommitLease` from `try_begin_commit()`, so
+`enqueue()` does not use `false` to report that shutdown has started. This keeps
+the two outcomes distinct: a closed state discards uncommitted pending text;
+an allocation failure marks the stream as failed.
 
 ## Filters
 
