@@ -902,6 +902,15 @@ cc_test(
     ],
 )
 
+cc_fuzz_test(
+    name = "logging_stream_buffer_fuzz_test",
+    srcs = ["logging_stream_buffer_fuzz_test.cc"],
+    corpus = glob(["fuzz/corpus/logging_stream_buffer/**"]),
+    copts = ["-std=c++23"],
+    deps = [":providers"],
+    tags = ["fuzz-test"],
+)
+
 cc_library(
     name = "logging_utils",
     srcs = ["utils/log_utils.cpp"],
