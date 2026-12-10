@@ -5,14 +5,18 @@ flowchart LR
     subgraph G[OutboundMessageSender]
         C[Sender coordination] --> S[OutboundMessageSelectorInterface]
         C --> E[WireMessageEncoderInterface]
+        C --> F[ActiveTransmissionFactoryInterface]
         W[WireMessageEncoder] -. implements .-> E
+        W -. weak reuse guard .-> V
+        P[SocketActiveTransmissionFactory] -. implements .-> F
+        T[ActiveTransmissionInterface]
         S --> Z[Stream-0 control FIFO]
         Z --> S
         S <--> A[CallOutboundStateInterface]
-        E --> V[EncodedTransmission]
-        V --> F[ActiveTransmissionFactoryInterface]
-        P[SocketActiveTransmissionFactory] -. implements .-> F
-        F --> T[ActiveTransmissionInterface]
+        F --> T
+        T --> E
+        E --> V[shared EncodedTransmission]
+        V --> T
     end
     L -. borrowed Socket .-> P
     T --> X[Socket]

@@ -11,11 +11,11 @@ The low-level protocol and data-stream rules linked there remain authoritative f
 | --- | --- | --- |
 | `OutboundMessageSender` | Admits outbound work and writes selected messages until the socket blocks | Selector interface, encoder interface, active-transmission factory, and optional active transmission |
 | `OutboundMessageSelectorInterface` | Defines outbound admission, selection, call registration, credit, and retirement operations | No state |
-| `WireMessageEncoderInterface` | Defines encoding of one selected message into an `EncodedTransmission`; failures propagate | No state |
-| `WireMessageEncoder` | Implements the encoder interface and encodes one selected message; throws on failure | Reusable `FlatBufferBuilder` and temporary conversion state |
-| `ActiveTransmissionFactoryInterface` | Creates an active transmission from encoded buffers | No state |
+| `WireMessageEncoderInterface` | Defines encoding of one selected message into a shared `EncodedTransmission`; called by `ActiveTransmission` and propagates failures | No state |
+| `WireMessageEncoder` | Implements the encoder interface, guards reuse while a prior transmission is alive, and encodes one selected message | Reusable `FlatBufferBuilder`, weak reference to the latest transmission, and temporary conversion state |
+| `ActiveTransmissionFactoryInterface` | Creates an active transmission for a selected message and supplies the reusable encoder | No state |
 | `SocketActiveTransmissionFactory` | Implements the factory interface and creates socket-bound transmissions | Borrowed socket reference |
-| `ActiveTransmissionInterface` (implemented by `ActiveTransmission`) | Reports completion or would-block and throws other socket failures | Inline-buffer owners, borrowed frame view and socket reference, segment index, and byte offset |
+| `ActiveTransmissionInterface` (implemented by `ActiveTransmission`) | Encodes its selected message during construction, then reports completion or would-block and throws other socket failures | Shared `EncodedTransmission`, borrowed frame view and socket reference, segment index, and byte offset |
 
 ## EventLoop outbound dispatch
 
@@ -64,18 +64,28 @@ has bytes to write; queued but unselected work does not require writable interes
 transmission is tried immediately.
 The constructor takes ownership of an `OutboundMessageSelectorInterface`, a `WireMessageEncoderInterface`, and an
 `ActiveTransmissionFactoryInterface`; it does not own or access the socket. EventLoop remains the socket owner and
-constructs `SocketActiveTransmissionFactory` with a borrowed `Socket&`. The factory and every transmission it creates
+constructs `SocketActiveTransmissionFactory` with a borrowed `Socket&`. When the sender creates a transmission, it
+passes the selected message and a reference to its reusable encoder to the factory. The factory supplies both to the
+`ActiveTransmission` constructor, which directly calls the encoder. The factory and every transmission it creates
 remain within the socket's lifetime:
 
 The sender requires non-null selector, encoder, and factory dependencies. If the factory returns a null transmission,
 the sender throws an internal error that follows the EventLoop terminal-error path.
 
-The concrete `WireMessageEncoder` retains a `FlatBufferBuilder` and reuses its allocation across messages. The sender
-uses the `WireMessageEncoderInterface`, so tests can inject a mock encoder. The returned `serialized_frame` view remains
-valid until the next `encode()` call or encoder destruction; the sender does not encode again until the previous active
-transmission is destroyed. The concrete encoder calls `Clear()` before encoding the next frame. In the pinned FlatBuffers
-25.2.10 implementation, `Clear()` resets builder state without deallocating the backing buffer; `Reset()` also
-deallocates it ([pinned implementation](https://github.com/google/flatbuffers/blob/v25.2.10/include/flatbuffers/flatbuffer_builder.h#L2442-L2468)).
+The concrete `WireMessageEncoder` retains one `FlatBufferBuilder` and reuses its allocation across messages. The
+`ActiveTransmission` calls the `WireMessageEncoderInterface` supplied by the sender, so tests can inject a mock encoder
+at that boundary. The encoder returns a `std::shared_ptr<EncodedTransmission>` and keeps a weak reference to the latest
+result. Before reusing its builder, it checks that the weak reference has expired. If it is still live,
+`EXASOL_UDF_ASSERT_ALWAYS` prints a stack trace and aborts; otherwise, the encoder clears and reuses the builder, creates
+a new encoded-transmission object, stores its weak reference, and returns its shared pointer. The shared pointer is a
+reuse guard; `EncodedTransmission::serialized_frame` still borrows bytes from the encoder-owned builder.
+
+The sender maintains at most one active transmission and destroys it before asking the encoder to encode another
+message. This releases the active transmission's shared pointer before builder reuse. The sender's active-transmission
+member is destroyed before its encoder member, so the builder outlives every borrowed frame view. The concrete encoder
+calls `Clear()` before encoding the next frame. In the pinned FlatBuffers 25.2.10 implementation, `Clear()` resets
+builder state without deallocating the backing buffer; `Reset()` also deallocates it
+([pinned implementation](https://github.com/google/flatbuffers/blob/v25.2.10/include/flatbuffers/flatbuffer_builder.h#L2442-L2468)).
 The builder may grow for a larger frame and keeps that capacity for subsequent messages.
 
 ![EventLoop sending components](diagrams/event_loop_sending_components.svg)
@@ -83,6 +93,14 @@ The builder may grow for a larger frame and keeps that capacity for subsequent m
 [Mermaid source](diagrams/event_loop_sending_components.mmd)
 
 ```cpp
+struct RecordBatchSlice {
+    std::uint64_t stream_id;
+    RecordBatchWrapper record_batch;
+    bool is_end_of_group;
+};
+
+using SelectedOutbound = std::variant<ControlMessage, CallMessage, RecordBatchSlice>;
+
 enum class WriteStatus { Complete, WouldBlock };
 
 struct EncodedTransmission {
@@ -95,15 +113,16 @@ struct EncodedTransmission {
 class WireMessageEncoderInterface {
 public:
     virtual ~WireMessageEncoderInterface() = default;
-    virtual EncodedTransmission encode(SelectedOutbound&& message) = 0;
+    virtual std::shared_ptr<EncodedTransmission> encode(SelectedOutbound&& message) = 0;
 };
 
 class WireMessageEncoder final : public WireMessageEncoderInterface {
 public:
-    EncodedTransmission encode(SelectedOutbound&& message) override;
+    std::shared_ptr<EncodedTransmission> encode(SelectedOutbound&& message) override;
 
 private:
     flatbuffers::FlatBufferBuilder frame_builder_;
+    std::weak_ptr<EncodedTransmission> last_encoded_transmission_;
 };
 
 class ActiveTransmissionInterface {
@@ -112,19 +131,48 @@ public:
     virtual WriteStatus continue_write() = 0;
 };
 
+std::shared_ptr<EncodedTransmission> WireMessageEncoder::encode(SelectedOutbound&& message) {
+    // The encoder cannot reuse its builder while a transmission still owns this result.
+    EXASOL_UDF_ASSERT_ALWAYS(last_encoded_transmission_.expired());
+    frame_builder_.Clear();
+    /* Build frame and inline-buffer views using frame_builder_. */
+    auto encoded = std::make_shared<EncodedTransmission>(/* built frame and inline buffers */);
+    last_encoded_transmission_ = encoded;
+    return encoded;
+}
+
 class ActiveTransmissionFactoryInterface {
 public:
     virtual ~ActiveTransmissionFactoryInterface() = default;
-    virtual std::unique_ptr<ActiveTransmissionInterface> create(EncodedTransmission&& encoded) = 0;
+    virtual std::unique_ptr<ActiveTransmissionInterface> create(
+        SelectedOutbound&& message, WireMessageEncoderInterface& encoder) = 0;
 };
 
 class SocketActiveTransmissionFactory final : public ActiveTransmissionFactoryInterface {
 public:
     explicit SocketActiveTransmissionFactory(socket::Socket& socket) : socket_(socket) {}
-    std::unique_ptr<ActiveTransmissionInterface> create(EncodedTransmission&& encoded) override;
+    std::unique_ptr<ActiveTransmissionInterface> create(
+        SelectedOutbound&& message, WireMessageEncoderInterface& encoder) override;
 
 private:
     socket::Socket& socket_; // Borrowed; EventLoop outlives the factory and its transmissions.
+};
+
+class ActiveTransmission final : public ActiveTransmissionInterface {
+public:
+    ActiveTransmission(socket::Socket& socket, WireMessageEncoderInterface& encoder,
+                       SelectedOutbound&& message)
+        : encoded_(encoder.encode(std::move(message))), socket_(socket)
+    {
+        EXASOL_UDF_ASSERT_ALWAYS(encoded_ != nullptr);
+    }
+    WriteStatus continue_write() override;
+
+private:
+    std::shared_ptr<EncodedTransmission> encoded_; // Owns inline buffers; frame bytes borrow encoder storage.
+    socket::Socket& socket_; // Borrowed from EventLoop.
+    std::size_t segment_index_{};
+    std::size_t byte_offset_{};
 };
 
 class OutboundMessageSelectorInterface;
@@ -158,8 +206,7 @@ void OutboundMessageSender::write_until_would_block(bool socket_writable) {
         if (!active_transmission_) {
             auto selected = selector_->next();
             if (!selected) return;
-            auto encoded = encoder_->encode(std::move(*selected));
-            active_transmission_ = make_transmission_->create(std::move(encoded));
+            active_transmission_ = make_transmission_->create(std::move(*selected), *encoder_);
             if (!active_transmission_) throw std::logic_error("active-transmission factory returned null");
             may_write = true; // Try the first nonblocking write immediately.
         }
@@ -172,15 +219,20 @@ void OutboundMessageSender::write_until_would_block(bool socket_writable) {
 }
 ```
 
-Encoding failures and non-would-block socket failures throw. `ActiveTransmissionInterface::continue_write()` reports
-`WouldBlock` for `EAGAIN` or `EWOULDBLOCK` while retaining its progress; `EINTR` is retried by the socket operation.
-EventLoop converts propagated exceptions to `ErrorInfo` at this outbound boundary and stores the first terminal error.
+Encoding failures and non-would-block socket failures throw. Calling `encode()` while its previous transmission is
+still shared triggers `EXASOL_UDF_ASSERT_ALWAYS` before the builder is reused; this programmer-invariant failure prints
+a stack trace and aborts instead of entering the EventLoop terminal-error path. `ActiveTransmissionInterface::continue_write()`
+reports `WouldBlock` for `EAGAIN` or `EWOULDBLOCK` while retaining its progress; `EINTR` is retried by the socket
+operation. EventLoop converts propagated exceptions to `ErrorInfo` at this outbound boundary and stores the first
+terminal error.
 
 ## OutboundMessageSelectorInterface
 
 `OutboundMessageSender` owns an `OutboundMessageSelectorInterface` and forwards admitted messages, call registration,
-peer credit, and call retirement through it. The interface returns one selected outbound variant at a time; the sender
-passes that value to `WireMessageEncoder`, then writes the resulting transmission before requesting another selection.
+peer credit, and call retirement through it. The interface returns one selected outbound variant at a time. The sender
+passes that value and its reusable encoder to the active-transmission factory; `ActiveTransmission` calls
+`WireMessageEncoder` directly during construction and then writes the resulting transmission before the sender requests
+another selection.
 The production implementation and its scheduling rules are specified in the
 [outbound selector design](event_loop_outbound_selector_design.md).
 
@@ -190,14 +242,6 @@ stream ID, including the per-call queue's ID on `RecordBatchSlice`.
 ### Selector boundary types
 
 ```cpp
-struct RecordBatchSlice {
-    std::uint64_t stream_id;
-    RecordBatchWrapper record_batch;
-    bool is_end_of_group;
-};
-
-using SelectedOutbound = std::variant<ControlMessage, CallMessage, RecordBatchSlice>;
-
 class OutboundMessageSelectorInterface {
 public:
     virtual ~OutboundMessageSelectorInterface() = default;
@@ -220,24 +264,30 @@ from `Context` through the outbound queue, `EventLoop`, and `OutboundMessageSend
 ![Enqueue an outbound builder](diagrams/event_loop_outbound_enqueue_sequence.svg)
 
 **Write and transmit an outbound message** ([Mermaid source](diagrams/event_loop_outbound_sender_sequence.mmd)) shows the
-EventLoop-facing handoff among `OutboundMessageSender`, `OutboundMessageSelectorInterface`, `WireMessageEncoderInterface`,
-`ActiveTransmissionFactoryInterface`, and `ActiveTransmissionInterface`. The socket remains implicit because the
-factory binds it to the active transmission.
+EventLoop-facing handoff among `OutboundMessageSender`, `OutboundMessageSelectorInterface`,
+`ActiveTransmissionFactoryInterface`, `ActiveTransmissionInterface`, and `WireMessageEncoderInterface`. The active
+transmission invokes the encoder during construction. The socket remains implicit because the factory binds it to the
+active transmission.
 
 ![Write and transmit an outbound message](diagrams/event_loop_outbound_sender_sequence.svg)
 
 Sender tests inject mock selector and encoder interfaces and an active-transmission factory; they verify that a
 would-block transmission is retained and resumed, another selection happens only after completion, and a null factory
-result becomes a terminal internal failure.
+result becomes a terminal internal failure. Active-transmission tests verify that construction encodes the selected
+message once and retains the returned shared pointer, frame view, and inline-buffer owners while writes are pending.
+Encoder tests verify that a new encode succeeds after the previous shared pointer expires and that a live prior pointer
+triggers the always-on assertion before the builder is reused.
 
 ## Close, failure, and ownership
 
-A selected frame is serialized into the sender-owned `WireMessageEncoder` builder. `EncodedTransmission` carries a
-borrowed view of those finished frame bytes, the length prefix, and the inline-buffer views and owners. The active
-transmission keeps the borrowed frame view unchanged and retains inline-buffer owners until the write completes or the
-loop aborts. The sender does not clear or reuse the builder while that view is active; after completion it destroys
-the transmission before encoding another message. The sender's active-transmission member is destroyed before its
-encoder member, so the builder outlives every borrowed frame view.
+A selected frame is serialized into the sender-owned `WireMessageEncoder` builder by `ActiveTransmission` during
+construction. `EncodedTransmission` carries a borrowed view of those finished frame bytes, the length prefix, and the
+inline-buffer views and owners. The active transmission retains a shared pointer to that value until the write completes
+or the loop aborts. The encoder's weak pointer detects any remaining shared owner and prevents reuse of the builder
+until all owners release the value. The sender still creates at most one active transmission and destroys it before
+creating another one and encoding the next message. The sender's active-transmission member is destroyed before its
+encoder member, so the builder outlives every borrowed frame view; the shared pointer prevents reuse but does not own
+the builder itself.
 
 `CloseConnection` is the last accepted connection message. The selector's call-work barrier and stream-0 priority are
 specified in the [outbound selector design](event_loop_outbound_selector_design.md#closeconnection-barrier). Because
@@ -249,8 +299,9 @@ Conversion, slicing, encoding, factory, and non-would-block socket failures thro
 which stores the first terminal error. The loop stops ordinary socket work and releases unselected controls, batches,
 and active owners. A selected message is not retried after an encoder or factory failure because the connection is
 terminal. The sender treats a null active-transmission factory result as an internal failure. Successful factory
-creation transfers inline-buffer ownership from `EncodedTransmission` to the active transmission; the serialized
-frame remains borrowed from the encoder until the active transmission is destroyed.
+creation transfers the selected message to `ActiveTransmission`; the active transmission calls the encoder and owns the
+returned `std::shared_ptr<EncodedTransmission>`. Inline-buffer ownership remains with that value, and the serialized
+frame remains borrowed from the encoder until its last shared owner is destroyed.
 
 An active transmission owns its inline-buffer owners and progress state until completion or abort. Its borrowed frame
 view remains valid because another message is not encoded until that transmission completes.
