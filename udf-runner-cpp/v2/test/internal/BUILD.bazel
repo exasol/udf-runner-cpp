@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 cc_test(
     name = "record_batch_send_queue_test",
     srcs = [
-        "record_batch_row_value_size_calculator_test.cc",
+        "record_batch_size_calculator_test.cc",
         "record_batch_send_queue_test.cc",
     ],
     copts = ["-std=c++23"],

@@ -75,7 +75,7 @@ stateDiagram-v2
 
 ## Queue interface sketch
 
-The context supplies the summed batch value size. The send queue consumes available budget up to that size, retains batches, calculates row value sizes as it slices, and returns zero-copy row-aligned slices. A `RecordBatchRowValueSizeCalculatorInterface` dependency makes row sizing replaceable in queue tests; production uses the standalone Arrow value-size calculator. The constructor configures the maximum target size for each slice; the default is 4 MiB.
+The context supplies the summed batch value size. The send queue consumes available budget up to that size, retains batches, calculates row value sizes as it slices, and returns zero-copy row-aligned slices. A `RecordBatchSizeCalculatorInterface` provides both per-row and whole-batch calculations with aligned accounting; implementations can calculate the whole batch more efficiently than summing row calculations. The queue uses the row method while slicing. The constructor configures the maximum target size for each slice; the default is 4 MiB.
 
 ```cpp
 std::uint64_t calculate_record_batch_value_size_bytes(
@@ -87,12 +87,14 @@ struct RecordBatchSlice
     bool is_end_of_group{};
 };
 
-class RecordBatchRowValueSizeCalculatorInterface
+class RecordBatchSizeCalculatorInterface
 {
 public:
-    virtual ~RecordBatchRowValueSizeCalculatorInterface() = default;
+    virtual ~RecordBatchSizeCalculatorInterface() = default;
     virtual std::uint64_t calculate_row_value_size_bytes(
         const arrow::RecordBatch& record_batch, std::int64_t row) const = 0;
+    virtual std::uint64_t calculate_batch_value_size_bytes(
+        const arrow::RecordBatch& record_batch) const = 0;
 };
 
 class RecordBatchSendQueueInterface
@@ -112,7 +114,7 @@ class RecordBatchSendQueueImpl
 {
 public:
     explicit RecordBatchSendQueueImpl(
-        const RecordBatchRowValueSizeCalculatorInterface& row_value_size_calculator,
+        const RecordBatchSizeCalculatorInterface& size_calculator,
         std::uint64_t slice_size_bytes = 4U * 1024U * 1024U);
 };
 ```

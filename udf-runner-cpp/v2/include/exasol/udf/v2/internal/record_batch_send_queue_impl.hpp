@@ -1,6 +1,6 @@
 #pragma once
 
-#include <exasol/udf/v2/internal/record_batch_row_value_size_calculator.hpp>
+#include <exasol/udf/v2/internal/record_batch_size_calculator.hpp>
 #include <exasol/udf/v2/internal/record_batch_send_queue_interface.hpp>
 
 #include <deque>
@@ -15,9 +15,9 @@ public:
     static constexpr std::uint64_t default_slice_size_bytes = 4U * 1024U * 1024U;
 
     explicit RecordBatchSendQueueImpl(
-        const RecordBatchRowValueSizeCalculatorInterface& row_value_size_calculator,
+        const RecordBatchSizeCalculatorInterface& size_calculator,
         std::uint64_t slice_size_bytes = default_slice_size_bytes) noexcept
-        : row_value_size_calculator_(row_value_size_calculator), slice_size_bytes_(slice_size_bytes)
+        : size_calculator_(size_calculator), slice_size_bytes_(slice_size_bytes)
     {
     }
 
@@ -40,7 +40,7 @@ private:
     // Batches awaiting dequeue, in enqueue order.
     std::deque<PendingBatch> pending_batches_;
     // Calculator used to size rows as they are considered for slicing.
-    const RecordBatchRowValueSizeCalculatorInterface& row_value_size_calculator_;
+    const RecordBatchSizeCalculatorInterface& size_calculator_;
     // Target value-byte limit for each slice; a single large row may exceed it.
     std::uint64_t slice_size_bytes_;
     // Granted send budget not yet consumed by enqueued batches.

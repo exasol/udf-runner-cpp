@@ -1,4 +1,4 @@
-#include <exasol/udf/v2/internal/record_batch_row_value_size_calculator.hpp>
+#include <exasol/udf/v2/internal/record_batch_size_calculator.hpp>
 #include <exasol/udf/v2/internal/record_batch_send_queue_impl.hpp>
 
 #include <arrow/api.h>
@@ -15,10 +15,10 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
-    class FixedRowValueSizeCalculator final : public RecordBatchRowValueSizeCalculatorInterface
+    class FixedSizeCalculator final : public RecordBatchSizeCalculatorInterface
     {
     public:
-        explicit FixedRowValueSizeCalculator(std::vector<std::uint64_t> row_sizes)
+        explicit FixedSizeCalculator(std::vector<std::uint64_t> row_sizes)
             : row_sizes_(std::move(row_sizes))
         {
         }
@@ -28,6 +28,17 @@ namespace
         {
             static_cast<void>(record_batch);
             return row_sizes_.at(static_cast<std::size_t>(row));
+        }
+
+        [[nodiscard]] std::uint64_t calculate_batch_value_size_bytes(
+            const arrow::RecordBatch& record_batch) const override
+        {
+            auto total = std::uint64_t{0};
+            for (auto row = std::int64_t{0}; row < record_batch.num_rows(); ++row)
+            {
+                total += calculate_row_value_size_bytes(record_batch, row);
+            }
+            return total;
         }
 
     private:
@@ -81,7 +92,7 @@ namespace
     protected:
         void SetUp() override
         {
-            queue_ = std::make_unique<RecordBatchSendQueueImpl>(row_value_size_calculator_, 16);
+            queue_ = std::make_unique<RecordBatchSendQueueImpl>(size_calculator_, 16);
         }
 
         RecordBatchSendQueueInterface& queue()
@@ -90,7 +101,7 @@ namespace
         }
 
     private:
-        ArrowRecordBatchRowValueSizeCalculator row_value_size_calculator_;
+        ArrowRecordBatchSizeCalculator size_calculator_;
 
         std::unique_ptr<RecordBatchSendQueueInterface> queue_;
     };
@@ -109,8 +120,8 @@ TEST_F(RecordBatchSendQueueTest, FirstBatchIsSplitAtConfiguredSizeAndGroupEndSta
 
 TEST_F(RecordBatchSendQueueTest, UsesInjectedRowValueSizesForSlicing)
 {
-    FixedRowValueSizeCalculator row_value_size_calculator({6, 6});
-    RecordBatchSendQueueImpl queue_with_injected_sizer(row_value_size_calculator, 8);
+    FixedSizeCalculator size_calculator({6, 6});
+    RecordBatchSendQueueImpl queue_with_injected_sizer(size_calculator, 8);
     auto batch = make_int64_batch(2);
     queue_with_injected_sizer.enqueue_batch(batch, 12, true);
 
@@ -121,8 +132,8 @@ TEST_F(RecordBatchSendQueueTest, UsesInjectedRowValueSizesForSlicing)
 
 TEST_F(RecordBatchSendQueueTest, DefaultSliceSizeIsFourMiB)
 {
-    ArrowRecordBatchRowValueSizeCalculator row_value_size_calculator;
-    RecordBatchSendQueueImpl default_queue(row_value_size_calculator);
+    ArrowRecordBatchSizeCalculator size_calculator;
+    RecordBatchSendQueueImpl default_queue(size_calculator);
     const auto batch = [&]() {
         arrow::StringBuilder builder;
         EXPECT_TRUE(builder.Append(std::string(4U * 1024U * 1024U, 'x')).ok());
@@ -216,8 +227,8 @@ TEST_F(RecordBatchSendQueueTest, ZeroSizedRowsCanBeDequeuedWithoutCreditAfterFir
 
 TEST_F(RecordBatchSendQueueTest, ZeroSliceSizeLeavesQueuedBatchPending)
 {
-    ArrowRecordBatchRowValueSizeCalculator row_value_size_calculator;
-    RecordBatchSendQueueImpl zero_size_queue(row_value_size_calculator, 0);
+    ArrowRecordBatchSizeCalculator size_calculator;
+    RecordBatchSendQueueImpl zero_size_queue(size_calculator, 0);
     enqueue(zero_size_queue, make_int64_batch(1), true);
 
     EXPECT_FALSE(zero_size_queue.dequeue_slice().has_value());

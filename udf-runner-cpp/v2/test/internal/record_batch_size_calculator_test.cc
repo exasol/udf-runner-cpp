@@ -1,4 +1,4 @@
-#include <exasol/udf/v2/internal/record_batch_row_value_size_calculator.hpp>
+#include <exasol/udf/v2/internal/record_batch_size_calculator.hpp>
 
 #include <arrow/api.h>
 #include <gtest/gtest.h>
@@ -13,7 +13,7 @@
 namespace exasol::udf::v2::internal
 {
 
-TEST(RecordBatchRowValueSizeCalculatorTest, CountsValuesAndStringPrefixesButNoArrowMetadata)
+TEST(RecordBatchSizeCalculatorTest, CountsValuesAndStringPrefixesButNoArrowMetadata)
 {
     arrow::Int64Builder int_builder;
     ASSERT_TRUE(int_builder.AppendValues({1, 2, 3}).ok());
@@ -41,9 +41,17 @@ TEST(RecordBatchRowValueSizeCalculatorTest, CountsValuesAndStringPrefixesButNoAr
     EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 1), 9);
     EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 2), 13);
     EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 36);
+
+    const ArrowRecordBatchSizeCalculator calculator;
+    auto sum_of_row_sizes = std::uint64_t{0};
+    for (auto row = std::int64_t{0}; row < batch->num_rows(); ++row)
+    {
+        sum_of_row_sizes += calculator.calculate_row_value_size_bytes(*batch, row);
+    }
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), sum_of_row_sizes);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, RejectsDictionaryTypes)
+TEST(RecordBatchSizeCalculatorTest, RejectsDictionaryTypes)
 {
     arrow::Int8Builder index_builder;
     ASSERT_TRUE(index_builder.Append(0).ok());
@@ -69,7 +77,7 @@ TEST(RecordBatchRowValueSizeCalculatorTest, RejectsDictionaryTypes)
                  std::invalid_argument);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, CountsBinaryAndLargeStringPayloads)
+TEST(RecordBatchSizeCalculatorTest, CountsBinaryAndLargeStringPayloads)
 {
     arrow::BinaryBuilder binary_builder;
     ASSERT_TRUE(binary_builder.Append("xy").ok());
@@ -95,7 +103,7 @@ TEST(RecordBatchRowValueSizeCalculatorTest, CountsBinaryAndLargeStringPayloads)
     EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, 0), 19);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, ExcludesBinaryPayloadSpansForNullRows)
+TEST(RecordBatchSizeCalculatorTest, ExcludesBinaryPayloadSpansForNullRows)
 {
     const std::array<std::int32_t, 3> offsets = {0, 1, 4};
     const auto offset_buffer                  = arrow::Buffer::FromString(
@@ -113,7 +121,7 @@ TEST(RecordBatchRowValueSizeCalculatorTest, ExcludesBinaryPayloadSpansForNullRow
     EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 5);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, EmptySchemaHasNoRowValueCost)
+TEST(RecordBatchSizeCalculatorTest, EmptySchemaHasNoRowValueCost)
 {
     const auto batch = arrow::RecordBatch::Make(arrow::schema({}), 1,
                                                 std::vector<std::shared_ptr<arrow::Array>>{});
@@ -122,7 +130,7 @@ TEST(RecordBatchRowValueSizeCalculatorTest, EmptySchemaHasNoRowValueCost)
     EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 0);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, NullArrayRowsHaveNoValueCost)
+TEST(RecordBatchSizeCalculatorTest, NullArrayRowsHaveNoValueCost)
 {
     arrow::NullBuilder builder;
     ASSERT_TRUE(builder.AppendNulls(3).ok());
@@ -138,7 +146,7 @@ TEST(RecordBatchRowValueSizeCalculatorTest, NullArrayRowsHaveNoValueCost)
     EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 0);
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, RejectsRowsOutsideTheBatch)
+TEST(RecordBatchSizeCalculatorTest, RejectsRowsOutsideTheBatch)
 {
     arrow::Int64Builder builder;
     ASSERT_TRUE(builder.Append(1).ok());
@@ -151,7 +159,7 @@ TEST(RecordBatchRowValueSizeCalculatorTest, RejectsRowsOutsideTheBatch)
     EXPECT_DEATH(static_cast<void>(calculate_record_batch_row_value_size_bytes(*batch, 1)), ".*");
 }
 
-TEST(RecordBatchRowValueSizeCalculatorTest, RejectsNestedValues)
+TEST(RecordBatchSizeCalculatorTest, RejectsNestedValues)
 {
     auto child_builder = std::make_shared<arrow::Int64Builder>();
     arrow::ListBuilder list_builder(arrow::default_memory_pool(), child_builder);

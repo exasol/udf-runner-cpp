@@ -67,7 +67,7 @@ std::optional<RecordBatchSlice> RecordBatchSendQueueImpl::dequeue_slice()
                                           ? slice_size_bytes_
                                           : std::min(slice_size_bytes_, queued_batch_budget_bytes_);
     const auto row_value_size_bytes = [&](const std::int64_t row) {
-        return row_value_size_calculator_.calculate_row_value_size_bytes(record_batch, row);
+        return size_calculator_.calculate_row_value_size_bytes(record_batch, row);
     };
     if (slice_limit == 0 && row_value_size_bytes(pending_batch.next_row) > 0)
     {

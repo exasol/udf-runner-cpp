@@ -1,4 +1,4 @@
-#include <exasol/udf/v2/internal/record_batch_row_value_size_calculator.hpp>
+#include <exasol/udf/v2/internal/record_batch_size_calculator.hpp>
 
 #include <exasol/udf/v2/assert.hpp>
 
