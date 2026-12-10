@@ -2,43 +2,73 @@
 
 ## Context and goals
 
-### Purpose and scope
-`WaitableBlockingQueue<T>` adapts Moodycamel's blocking SPSC queue for a wait-then-drain interface. Its blocking wait
-dequeues one entry from the underlying queue, so the wrapper retains that entry for the next non-blocking dequeue.
-`InboundQueue` uses this wrapper as its storage and wait primitive; higher-level designs depend on the inbound queue
-contract rather than the wrapper details.
+### Wait-then-drain adapter
+The [WaitableBlockingQueue class contract](#class-waitableblockingqueue) defines the wait-then-drain
+behavior over Moodycamel's blocking SPSC queue.
 
+### Inbound consumer
+[InboundQueue](inbound_queue_design.md#class-inboundqueue) uses this wrapper as storage and wait
+primitive; higher-level designs depend on the inbound queue contract.
 
 ## Constraints and strategy
 
-### Governing constraints
-The wrapper preserves the underlying queue’s single-producer, single-consumer contract. Only the consumer touches the staged entry.
+### SPSC access contract
+The wrapper preserves the underlying single-producer, single-consumer access pattern, and only the
+consumer accesses the staged entry.
 
 ## Structure
 
 ### Wait-then-drain data flow
-The blocking wait stages one dequeued item in the wrapper. Subsequent draining consumes that staged item before reading
-later entries from the underlying queue.
+The consumer receives the wrapper-owned staged value from a blocking wait and removes that value
+before draining later entries from the underlying queue.
 
 ![WaitableBlockingQueue structure](waitable_blocking_queue_structure.svg)
 
 [Mermaid source](waitable_blocking_queue_structure.mmd)
 
-## Interfaces
+### Class: WaitableBlockingQueue
 
-### Interface
+#### Context and goals
+
+##### Queue adaptation
+`WaitableBlockingQueue<T>` combines blocking or timed waiting with nonblocking draining while
+preserving the underlying SPSC queue's producer and consumer roles.
+
+#### Constraints and strategy
+
+##### Staged entry access
+Only the consumer reads or removes the staged entry, so the wrapper adds no synchronization around
+that slot.
+
+#### Structure
+
+##### Wrapper ownership
+The wrapper owns the Moodycamel queue and one optional cached entry; the cached entry exists only
+between a successful blocking wait and its consumption or wrapper destruction.
+
+```mermaid
+classDiagram
+    class WaitableBlockingQueue~T~
+    class BlockingReaderWriterQueue~T~
+    class StagedEntry~T~
+    WaitableBlockingQueue *-- BlockingReaderWriterQueue
+    WaitableBlockingQueue *-- StagedEntry
+```
+
+#### Interfaces
+
+##### Wait, dequeue, and drain contract
+`enqueue()` transfers an entry to the underlying queue, `wait_dequeue_until()` returns a pointer to
+a staged entry or null on timeout, and `try_dequeue()` consumes the staged entry before attempting
+the underlying queue.
 
 ```cpp
 template <typename T>
 class WaitableBlockingQueue final {
 public:
     bool enqueue(T&& entry);
-
-    // Blocks until an entry is available, or returns nullptr when the deadline expires.
     [[nodiscard]] const T* wait_dequeue_until(
         std::optional<std::chrono::steady_clock::time_point> deadline);
-
-    // Removes the cached entry first, then tries the underlying queue.
     [[nodiscard]] bool try_dequeue(T& entry);
 
 private:
@@ -47,36 +77,55 @@ private:
 };
 ```
 
-`enqueue()` transfers an entry to the underlying queue. `wait_dequeue_until()` uses an indefinite blocking dequeue
-when no deadline is supplied and a timed blocking dequeue otherwise. The returned pointer refers to the wrapper's
-cached entry; it is null only when the deadline expires. If an entry is already cached, a subsequent wait returns that
-entry immediately. The pointer remains valid until `try_dequeue()` consumes the cached entry or the wrapper is
-destroyed.
+##### Upstream wait operations
+With no deadline, `wait_dequeue_until()` uses an indefinite blocking dequeue; with a deadline, it
+uses a timed blocking dequeue, as documented by
+[Moodycamel](https://github.com/cameron314/readerwriterqueue#use) .
 
-`try_dequeue()` moves the cached entry to its output first. When no entry is cached, it delegates to the underlying
-queue's non-blocking dequeue. This preserves the wait-then-drain behavior even though the blocking dequeue has already
-removed the entry from the underlying queue. Moodycamel's blocking queue supplies the blocking and timed dequeue
-operations; see the [upstream queue documentation](https://github.com/cameron314/readerwriterqueue#use).
+#### Behavior
+
+##### Staging an entry
+If no value is staged, the blocking wait dequeues one from the underlying queue and returns a
+pointer to the wrapper-owned copy; if a value is already staged, the next wait returns it
+immediately.
+
+##### Consuming an entry
+`try_dequeue()` moves the cached entry to its output first and delegates to the underlying queue
+only when the staged slot is empty.
+
+#### Cross-cutting concepts and decisions
+
+##### Producer and consumer ownership
+The producer enqueues entries, while the consumer alone calls `wait_dequeue_until()` and
+`try_dequeue()` ; the wrapper adds no notification descriptor, so a Context consumer blocks on the
+queue itself.
+
+#### Quality and risks
+
+##### Staged pointer lifetime
+The returned pointer remains valid until `try_dequeue()` consumes the staged item or the wrapper is
+destroyed, so callers cannot retain it across either operation.
+
+## Interfaces
+
+### InboundQueue dependency
+The [InboundQueue design](inbound_queue_design.md#terminal-result-retention) owns terminal-result
+handling and producer/consumer use of this wrapper.
 
 ## Behavior
 
-### Staged entry behavior
-A blocking wait removes one item from the underlying queue and returns a pointer to the wrapper-owned staged value.
-Draining moves that value out first, then continues with nonblocking dequeue operations.
+### Cached-first drain
+The [consume an entry](#consuming-an-entry) concern defines how staged entries preserve
+wait-then-drain order.
 
 ## Cross-cutting concepts and decisions
 
-### Ownership and access
-
-The wrapper owns both the Moodycamel queue and its optional cached entry. It preserves the queue's single-producer,
-single-consumer access pattern: the producer enqueues entries, and the consumer alone calls `wait_dequeue_until()` and
-`try_dequeue()`. Only the consumer accesses the cached entry, so the wrapper adds no synchronization around that slot.
-The wrapper adds no notification descriptor; a Context consumer blocks on the queue itself. See the
-[InboundQueue design](inbound_queue_design.md#waiting-and-draining) for the inbound-specific API, terminal-result
-handling, and thread ownership built on this wrapper.
+### Higher-level queue ownership
+The wrapper owns only storage and staging; `InboundQueue` owns inbound message classification and
+terminal-result semantics.
 
 ## Quality and risks
 
-### Pointer lifetime
-The pointer returned by `wait_dequeue_until()` remains valid until the consumer removes the staged item or destroys the
-wrapper; callers must not retain it across either operation.
+### Pointer access boundary
+The pointer returned by the wait operation belongs to the wrapper and is invalidated by consumption
+or wrapper destruction.

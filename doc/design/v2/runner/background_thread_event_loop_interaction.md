@@ -92,7 +92,7 @@ enqueue another protocol message.
 `EventLoop` delegates inbound waiting and draining to `InboundQueue`. The queue classifies returned entries, returns
 verified messages in batches, and latches terminal results for subsequent waits; terminal results never become
 protocol messages. Its contract is defined in the
-[InboundQueue design](inbound_queue_design.md#waiting-and-draining). See the authoritative
+[InboundQueue design](inbound_queue_design.md#wait-result-classification). See the authoritative
 [Context-facing contract](background_thread_design.md#context-facing-interface) for queue-entry and message-view rules.
 
 ## Shutdown and failure handoff

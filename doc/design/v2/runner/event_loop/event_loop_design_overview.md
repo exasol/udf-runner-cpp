@@ -2,80 +2,112 @@
 
 ## Context and goals
 
-### Scope and dependency assumptions
+### Scope
+This design addresses [#160](https://github.com/exasol/udf-runner-cpp/issues/160) and specifies the
+runner beneath the [background-thread contract](../background_thread_design.md) : the scheduler owns
+readiness waits, and `EventLoop` owns transport progress for one connection.
 
-This design addresses [#160](https://github.com/exasol/udf-runner-cpp/issues/160). It describes the intended
-implementation beneath the [background-thread contract](../background_thread_design.md). The scheduler owns readiness
-waits; `EventLoop` owns transport progress. The existing implementation and the two dependency PRs do not yet provide
-all of the interfaces sketched here.
+### Dependency baseline
+The integration baseline is [PR #130](https://github.com/exasol/udf-runner-cpp/pull/130) at
+`ecdd6e0` , including review comments through November 30, 2026, and
+[PR #147](https://github.com/exasol/udf-runner-cpp/pull/147) at `5b487d7` ; the existing
+implementation and those dependency changes do not yet provide every interface shown here.
 
-The dependency baseline is [PR #130](https://github.com/exasol/udf-runner-cpp/pull/130) at `ecdd6e0`, including its
-review comments through November 30, 2026, and
-[PR #147](https://github.com/exasol/udf-runner-cpp/pull/147) at `5b487d7`.
-The design uses these integration assumptions:
+### Record-batch input
+Context sends unsliced record batches with the total serialized buffer size and consumed admission
+budget, while `RecordBatchSendQueue` computes row sizes when selecting slices, as agreed in the
+[row-sizing review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740417035) and
+[unsliced-input review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740648156) .
 
-- Context receives unsliced record batches and computes the total serialized buffer size by summing column-buffer
-  sizes. Context sends that total and its consumed admission budget with the batch. It does not scan rows or pass a
-  `row_buffer_bytes` vector. `RecordBatchSendQueue` computes row sizes while selecting slices, as requested in
-  [the row-sizing review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740417035) and
-  [the unsliced-input review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740648156).
-- Batch ownership crosses the queue through `ArrowArrayWrapper`, then through `RecordBatchWrapper` internally,
-  following [the wrapper review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740365757).
-- Both wrappers keep `MessageBufferReleaser` alive for their owned buffers. This is the agreed assumption for #147;
-  its current `MemoryPoolOwner` sketch is not the final ownership shape used here. Conversions remain free functions
-  in the Arrow bridge, and the core API exposes no Arrow C++ symbols.
-
-The [low-level protocol](../../protocol/low_level/protocol.md) and
-[data-stream rules](../../protocol/low_level/data_stream.md) remain authoritative for wire behavior. Frame-size limits,
-first-batch credit exceptions, schema order, and close semantics come from those documents. Scheduling and lifetime
-choices below are runner implementation policy.
-
+### Batch wrapper ownership
+Batch ownership crosses the queue through `ArrowArrayWrapper` and then through `RecordBatchWrapper`
+; both retain `MessageBufferReleaser` for their owned buffers, as agreed in the
+[wrapper review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740365757) and PR
+#147 review, while conversions remain free functions in the Arrow bridge and the core API exposes no
+Arrow C++ symbols.
 
 ## Constraints and strategy
 
-### Governing constraints
-The scheduler owns readiness waits, and EventLoop owns nonblocking transport progress. Protocol and data-stream
-documents define wire rules; this overview defines thread ownership and dispatch policy.
+### Wire behavior authority
+The [low-level protocol](../../protocol/low_level/protocol.md) and
+[data-stream rules](../../protocol/low_level/data_stream.md) define frame-size limits, first-batch
+credit exceptions, schema order, and close semantics; this design specifies runner scheduling and
+lifetime policy within those rules.
+
+### Scheduler and transport roles
+The scheduler runs one active executor for an event loop, including under a future thread-pool
+scheduler, while Context-facing operations run concurrently on the single Context thread.
 
 ## Structure
 
-### Transport components
+### Transport boundaries
+`EventLoop` delegates outbound transmission and inbound message reception to its direct components;
+the linked component specs own their internal contracts, and the selector and incremental receiver
+specs describe those components' child classes.
 
-`EventLoop` coordinates the components it calls directly. `InboundMessageReceiver` provides the inbound message
-boundary, and `OutboundMessageSender` hides outbound selection, encoding, and transmission:
-
-| Component | Responsibility | Owns |
+| Component | Responsibility | Design |
 | --- | --- | --- |
-| `OutboundMessageSender` | Admits outbound messages, maintains call lifecycle and peer credit, and writes selected messages until the socket blocks | Outbound selection and transmission progress |
-| `InboundMessageReceiver` | Creates and retires one reader per message, preserving it while the socket would block | Per-message reader lifecycle state |
+| `OutboundMessageSender` | Admits outbound messages and writes selected messages until the socket blocks | [Write path](event_loop_write_path_design.md#class-outboundmessagesender) |
+| `OutboundMessageSelector` | Schedules stream-0 controls and per-call messages | [Selector](event_loop_outbound_selector_design.md#class-outboundmessageselector) |
+| `InboundMessageReceiver` | Retains a message reader across socket backpressure | [Read path](event_loop_read_path_design.md#class-inboundmessagereceiver) |
+| `IncrementalReceiver` | Coordinates frame and inline-buffer reading for one message | [Incremental receiver](event_loop_incremental_receiver_design.md#class-incrementalreceiver) |
+| `InboundQueue` | Carries inbound messages and terminal results to Context | [Inbound queue](../inbound_queue_design.md#class-inboundqueue) |
+| `WaitableBlockingQueue` | Provides wait-then-drain storage for inbound entries | [Queue wrapper](../waitable_blocking_queue_design.md#class-waitableblockingqueue) |
 
-### EventLoop ownership structure
-The diagram shows the scheduler and Context boundaries, EventLoop-owned transport components, and the allocator-pool
-reference borrowed by the inbound receiver.
+### EventLoop system structure
+The diagram shows the scheduler and Context boundaries, EventLoop-owned transport components, and
+the allocator-pool reference borrowed by the inbound receiver.
 
 ![EventLoop ownership structure](diagrams/event_loop_design_structure.svg)
 
 [Mermaid source](diagrams/event_loop_design_structure.mmd)
 
-See the [write path design](event_loop_write_path_design.md#outboundmessagesender),
-[outbound selector design](event_loop_outbound_selector_design.md#choosing-the-next-call),
-[read path design](event_loop_read_path_design.md#inboundmessagereceiver), and
-[IncrementalReceiver design](event_loop_incremental_receiver_design.md#reader-components) for path-specific component
-behavior and pseudocode. The matching Mermaid sources and SVGs remain alongside those documents.
+### Class: EventLoop
 
-## Interfaces
+#### Context and goals
 
-### EventLoop class sketch
+##### Connection coordinator
+`EventLoop` coordinates socket progress for one connection and implements the Context-facing
+`BackgroundThreadInterface` operations together with the scheduler-facing `EventLoopInterface`
+readiness contract.
 
-`EventLoop` implements the Context-facing `BackgroundThreadInterface` operations and the scheduler-facing
-`EventLoopInterface` readiness contract. The constructor takes ownership of the socket, queues, sender, and receiver;
-the receiver retains its non-owning reference to the Context-owned allocator pool. The queue aliases and interface
-definitions are in the [BackgroundThread design](../background_thread_design.md); the queue wrapper contract is in the
-[WaitableBlockingQueue design](../waitable_blocking_queue_design.md#interface).
+#### Constraints and strategy
 
-The sketch shows the directly owned components and thread-specific state. The concrete representations of inbound
-schema, deadline, and close-exchange state remain internal to the implementation; dispatch behavior is shown below and
-in the path-specific designs.
+##### Socket and queue boundary
+`EventLoop` owns the connected nonblocking socket, outbound and inbound queue handles, sender, and
+receiver; it retains the socket until the scheduler removes its readiness registration, and receives
+shutdown through the outbound queue as `CloseConnection` .
+
+#### Structure
+
+##### Direct ownership relationships
+The class owns the socket, queues, sender, receiver, first terminal error, peer-close state, and
+scheduler-thread-only inbound schema, deadline, and close-exchange state; the receiver borrows the
+Context-owned allocator pool.
+
+```mermaid
+classDiagram
+    class EventLoop
+    class Socket
+    class OutboundQueue
+    class InboundQueue
+    class OutboundMessageSender
+    class InboundMessageReceiver
+    class AllocatorPool
+    EventLoop *-- Socket
+    EventLoop *-- OutboundQueue
+    EventLoop *-- InboundQueue
+    EventLoop *-- OutboundMessageSender
+    EventLoop *-- InboundMessageReceiver
+    InboundMessageReceiver ..> AllocatorPool : borrowed
+```
+
+#### Interfaces
+
+##### EventLoop C++ contract
+The public operations delegate inbound waiting and draining to `InboundQueue` , while readiness
+operations expose the scheduler contract and the constructor transfers ownership of the socket and
+transport components.
 
 ```cpp
 class EventLoop final : public EventLoopInterface {
@@ -92,48 +124,33 @@ public:
     bool enqueue_outbound_message(OutboundMessage& message) override;
     InboundBatch dequeue_inbound_messages() override;
     void request_shutdown(std::chrono::steady_clock::time_point deadline) noexcept override;
-
     std::vector<WaitableDescriptor> descriptor_snapshot() const override;
     void dispatch_ready_events(std::span<const EpollReadyEvent> events) override;
     std::optional<std::chrono::steady_clock::time_point> get_next_deadline() const override;
 
 private:
-    void receive_inbound_until_block_or_terminal();
-    void process_inbound_message(InboundMessage message);
-    void admit_outbound_messages(bool notification_ready);
-    void write_outbound_until_would_block(bool socket_writable);
-    void finish_dispatch();
-
     socket::Socket socket_;
     WaitableQueue<SpscQueue<OutboundMessage>> outbound_queue_;
     InboundQueue inbound_queue_;
     InboundMessageReceiver inbound_receiver_;
     OutboundMessageSender outbound_sender_;
-
     std::optional<ErrorInfo> first_terminal_error_; // Scheduler thread only.
     bool peer_close_received_{}; // Scheduler thread only.
-    // Scheduler-thread-only inbound schema, transport-deadline, and close-exchange state.
+    // Scheduler-thread-only inbound schema, deadline, and close-exchange state.
 };
 ```
 
-`wait_until()` and `dequeue_inbound_messages()` delegate to `inbound_queue_`. The queue owns inbound entry
-classification and the Context-thread-only terminal-result latch, separate from EventLoop's scheduler-owned transport
-state. See the [InboundQueue design](../inbound_queue_design.md).
+##### Inbound queue delegation
+`wait_until()` and `dequeue_inbound_messages()` use the
+[InboundQueue wait and drain contract](../inbound_queue_design.md#wait-result-classification) ,
+which owns inbound-entry classification and the Context-thread-only terminal-result latch.
 
-## Behavior
+#### Behavior
 
-### EventLoop readiness methods
-
-Descriptor tokens distinguish the socket and outbound notification. Registrations use level-triggered readiness.
-Tokens remain stable for the loop's lifetime; the scheduler removes registrations before releasing their descriptors.
-The loop retains the socket object until this removal, even after transport shutdown. Connection shutdown enters
-through the outbound queue as `CloseConnection`; there is no separate shutdown request or notification descriptor.
-
-#### `descriptor_snapshot()`
-
-The socket stays registered for reads and terminal events. Writable interest is present only while an encoded
-transmission has bytes remaining. The outbound queue notification descriptor uses a stable token for the loop's
-lifetime.
+##### Readiness descriptor snapshot
+The socket remains registered for reads and terminal events, writable interest is present only while
+an encoded transmission has bytes remaining, and the outbound notification descriptor uses a stable
+token for the loop lifetime.
 
 ```cpp
 std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
@@ -141,7 +158,6 @@ std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
     if (outbound_sender_.has_pending_write()) {
         socket_interest |= EpollInterest::Writable;
     }
-
     return {
         {socket_.file_descriptor(), socket_interest, SocketToken},
         {outbound_queue_.notification_fd(), EpollInterest::Readable, OutboundToken},
@@ -149,37 +165,29 @@ std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
 }
 ```
 
-#### `dispatch_ready_events(events)`
-
-The event loop handles terminal socket errors before ordinary work. When read and outbound readiness arrive together, it
-publishes complete inbound messages before admitting outbound messages. It reads until `InboundMessageReceiver`
-returns `WouldBlock`; continuous readable input can delay outbound work. It writes until the socket would block or
-outbound work is exhausted. The helpers below are private implementation details; they do not change the three public
-readiness methods.
+##### Readiness dispatch order
+Dispatch handles fatal socket errors first, reads and publishes complete inbound messages before
+admitting outbound work, then writes until the socket blocks or no message is selectable; continuous
+readable input can delay outbound work.
 
 ```cpp
 void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
     const auto ready = classify_by_stable_token(events);
-
     if (ready.socket_error && socket_.has_fatal_error()) {
         store_first_error(socket_.error_info());
     }
-
     if (!has_terminal_error() && (ready.socket_readable || ready.socket_hangup)) {
         receive_inbound_until_block_or_terminal();
     }
-
     admit_outbound_messages(ready.outbound_notification);
     write_outbound_until_would_block(ready.socket_writable);
     finish_dispatch();
 }
 ```
 
-The dispatch helpers preserve this order: process inbound messages first, admit outbound queue work next, then write
-until the socket would block or no message is selectable. The read and write documents define those helpers in detail.
-
-Dispatch finalization publishes terminal errors, stops after the close exchange completes, and rechecks deadlines and
-outbound work:
+##### Dispatch finalization
+Finalization publishes the first terminal error, stops after the close exchange completes, and
+rechecks transport deadlines and outbound work.
 
 ```cpp
 void EventLoop::finish_dispatch() {
@@ -189,11 +197,9 @@ void EventLoop::finish_dispatch() {
 }
 ```
 
-#### `get_next_deadline()`
-
-The scheduler uses this absolute steady-clock deadline to bound its next readiness wait. The loop returns the earliest
-active transport deadline, or no deadline when none exists. A `CloseConnection` message initiates shutdown through the
-outbound queue; it does not add a separate shutdown deadline.
+##### Next transport deadline
+The scheduler bounds its next readiness wait by the earliest active transport deadline;
+`CloseConnection` does not add a separate shutdown deadline.
 
 ```cpp
 std::optional<Clock::time_point> EventLoop::get_next_deadline() const {
@@ -201,13 +207,12 @@ std::optional<Clock::time_point> EventLoop::get_next_deadline() const {
 }
 ```
 
-## Cross-cutting concepts and decisions
+#### Cross-cutting concepts and decisions
 
-### State and thread access
-
-An event loop serves one connection. Its scheduler-side state has one active executor at a time, including under a
-future thread-pool scheduler. Context-facing operations run concurrently on the single Context thread. Neither side
-reads the other's mutable transport or dispatch state directly.
+##### Thread access
+Neither thread reads the other thread's mutable transport or dispatch state: the scheduler accesses
+the socket, receiver, sender, and transport state, while Context owns its terminal-result latch and
+the allocator pool remains alive until loop execution ends.
 
 | State | Owner and access |
 | --- | --- |
@@ -215,25 +220,52 @@ reads the other's mutable transport or dispatch state directly.
 | `InboundMessageReceiver` | Loop; scheduler thread only |
 | `OutboundMessageSender` | Loop; scheduler thread only |
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |
-| `InboundQueue` | Loop owns it; scheduler publishes; Context waits and drains; its terminal-result latch is Context-thread-only |
+| `InboundQueue` | Loop owns it; scheduler publishes; Context waits and drains; terminal-result latch is Context-thread-only |
 | Allocator pool | Context owns it and keeps it alive until loop execution has ended |
 
-`BackgroundThreadImpl` forwards Context-facing calls through the same `InboundQueue` contract used when a thread-pool
-scheduler accesses `EventLoop` directly. Queue implementation details are specified in the
-[WaitableBlockingQueue design](../waitable_blocking_queue_design.md#interface), separate from EventLoop's dispatch state.
+##### Context facade
+`BackgroundThreadImpl` forwards Context-facing calls through the same `InboundQueue` contract used
+by direct thread-pool access to `EventLoop` ; the
+[WaitableBlockingQueue interface](../waitable_blocking_queue_design.md#wait-dequeue-and-drain-contract)
+specifies the underlying staged-entry behavior.
 
-Per-call outbound transport state is owned by the sender; its implementation and per-call queue are described in the
-[outbound selector design](event_loop_outbound_selector_design.md#calloutboundstate). EventLoop holds no worker `Call`
-object and accesses outbound state only through `OutboundMessageSender`. It also owns inbound schema state.
-Context retains the authoritative worker-facing registry and stream validation described in
-[stream management](../stream_management.md). Transport state
-is created for a locally accepted opening message or a validated peer opening message and is retired on close. Late
-frames are still fully consumed to preserve framing, but do not recreate retired transport state or replenish its
-credit.
+##### Stream transport state
+The sender owns per-call outbound transport state, and EventLoop owns inbound schema state; Context
+retains the authoritative worker-facing registry in [stream management](../stream_management.md) ,
+while locally accepted or validated peer openings create transport state and close retires it
+without late frames recreating state or replenishing credit.
+
+#### Quality and risks
+
+##### Terminal error and close handling
+EventLoop stores and publishes the first terminal transport error, stops ordinary I/O, and retains
+the socket until readiness registrations are removed; after its close frame completes, it sends no
+ordinary traffic while waiting for the peer close message.
+
+## Interfaces
+
+### Background-thread boundary
+The [BackgroundThread design](../background_thread_design.md) owns the Context-facing queue aliases
+and interface definitions; the `EventLoop` class subsection above is authoritative for the EventLoop
+contract.
+
+## Behavior
+
+### Component dispatch contract
+The [EventLoop readiness dispatch order](#readiness-dispatch-order) is authoritative for
+system-level ordering; inbound processing and outbound admission details are specified by the
+[read path](event_loop_read_path_design.md#read-until-block-or-terminal-result) and
+[write path](event_loop_write_path_design.md#admission-before-transmission) .
+
+## Cross-cutting concepts and decisions
+
+### Component decision ownership
+System-wide scheduling and thread-access decisions belong to this overview; component-specific
+admission, reader, and transmission contracts remain authoritative in their owning specs linked from
+[Transport boundaries](#transport-boundaries) .
 
 ## Quality and risks
 
-### Failure and shutdown boundary
-The first terminal transport error is published once, and ordinary I/O stops. The socket remains alive until the
-scheduler removes its readiness registration. The close exchange also stops ordinary traffic after its close frame
-completes.
+### Readiness and transport boundary
+The loop keeps registrations stable through shutdown and does not recreate retired call state from
+late frames; protocol framing and close rules remain defined by the linked protocol documents.
