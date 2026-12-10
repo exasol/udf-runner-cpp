@@ -358,6 +358,32 @@ TEST(CallerThreadSocketConnectionAcceptorTest, ShutdownSignalsButDoesNotDestroyL
     EXPECT_EQ(destruction_count, 1);
 }
 
+TEST(CallerThreadSocketConnectionAcceptorTest, RejectsNullEpoll)
+{
+    ScopedAssertionFailureTerminator terminator{
+        [] { throw std::runtime_error("assertion terminator"); }};
+    RecordingLoggingProvider logging_provider;
+    int destruction_count = 0;
+    EXPECT_THROW(
+        (CallerThreadSocketConnectionAcceptor(
+            ConnectionType::Tcp, std::make_unique<FakeSocketListener>(nullptr, &destruction_count),
+            nullptr, std::make_unique<FakeEventFd>(), logging_provider)),
+        std::runtime_error);
+}
+
+TEST(CallerThreadSocketConnectionAcceptorTest, RejectsNullShutdownEvent)
+{
+    ScopedAssertionFailureTerminator terminator{
+        [] { throw std::runtime_error("assertion terminator"); }};
+    RecordingLoggingProvider logging_provider;
+    int destruction_count = 0;
+    EXPECT_THROW(
+        (CallerThreadSocketConnectionAcceptor(
+            ConnectionType::Tcp, std::make_unique<FakeSocketListener>(nullptr, &destruction_count),
+            std::make_unique<FakeEpoll>(), nullptr, logging_provider)),
+        std::runtime_error);
+}
+
 TEST(CallerThreadSocketConnectionAcceptorTest, TerminatesForMissingDependencies)
 {
     RecordingLoggingProvider logging_provider;

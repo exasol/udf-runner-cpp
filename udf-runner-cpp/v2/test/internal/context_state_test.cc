@@ -294,6 +294,62 @@ namespace
             interface::OperationStatus::ProtocolError);
     }
 
+    TEST(ContextStateTest, RejectsCloseAcceptedAfterPeerCloseDuringEnqueue)
+    {
+        auto background           = std::make_unique<testing::NiceMock<MockBackgroundThread>>();
+        auto* background_ptr      = background.get();
+        ContextState* state_ptr   = nullptr;
+        std::size_t enqueue_count = 0;
+        std::size_t dequeue_count = 0;
+        const auto stream_id      = k_first_client_stream_id;
+
+        EXPECT_CALL(*background_ptr, enqueue_outbound_message(testing::_))
+            .Times(2)
+            .WillRepeatedly([&](OutboundMessage& message) {
+                const bool accepted = background_ptr->accept_outbound_message(message);
+                ++enqueue_count;
+                if (enqueue_count == 2)
+                {
+                    const auto received = state_ptr->receive_call_message(stream_id, std::nullopt);
+                    EXPECT_TRUE(received);
+                    if (received)
+                    {
+                        EXPECT_NE((*received.value)->close_call(), nullptr);
+                    }
+                }
+                return accepted;
+            });
+        EXPECT_CALL(*background_ptr, dequeue_inbound_messages()).Times(2).WillRepeatedly([&] {
+            if (++dequeue_count == 1)
+            {
+                return InboundBatch{};
+            }
+            InboundBatch batch;
+            std::unique_ptr<interface::CallMessageView> peer_close =
+                make_call_message_view(stream_id, false, true);
+            batch.emplace_back(std::move(peer_close));
+            return batch;
+        });
+
+        ContextState state{EndpointRole::Client, std::move(background)};
+        state_ptr    = &state;
+        auto opening = state.create_opening_call_message_builder();
+        ASSERT_NE(opening, nullptr);
+        opening->open_call("peer-close-race");
+        const auto opened = state.open_call(std::move(opening));
+        ASSERT_TRUE(opened);
+
+        auto close = state.create_call_message_builder(*opened.value);
+        ASSERT_NE(close, nullptr);
+        close->close_call();
+        exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+            [] { throw std::runtime_error("assertion terminator"); }};
+
+        EXPECT_THROW(static_cast<void>(
+                         state.send_call_message(*opened.value, std::move(close), std::nullopt)),
+                     std::runtime_error);
+    }
+
     TEST(ContextStateTest, RejectsCallBuilderFromExpiredOwnerAndRetainsOwnership)
     {
         std::unique_ptr<interface::CallMessageBuilder> expired_owner_builder;
