@@ -43,7 +43,7 @@ private:
     const RecordBatchRowValueSizeCalculatorInterface& row_value_size_calculator_;
     // Target value-byte limit for each slice; a single large row may exceed it.
     std::uint64_t slice_size_bytes_;
-    // Budget returned to the context and still available for later enqueues.
+    // Granted send budget not yet consumed by enqueued batches.
     std::uint64_t available_budget_{};
     std::uint64_t queued_batch_budget_bytes_{};
     std::uint64_t queued_batch_debt_bytes_{};
