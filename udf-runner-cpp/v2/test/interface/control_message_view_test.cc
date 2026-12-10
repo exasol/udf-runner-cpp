@@ -1,9 +1,11 @@
 #include "../common/protocol_test_utils.hpp"
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/control_message_view_impl.hpp>
 
 #include <gtest/gtest.h>
 
 #include <type_traits>
+#include <stdexcept>
 
 namespace exasol::udf::v2::internal
 {
@@ -31,6 +33,13 @@ TEST(ControlMessageViewTest, RejectsNullDecodedFrame)
             static_cast<void>(view);
         },
         "");
+}
+
+TEST(ControlMessageViewTest, ReportsNullDecodedFrameBeforeTerminating)
+{
+    exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+        [] { throw std::runtime_error("assertion terminator"); }};
+    EXPECT_THROW((ControlMessageViewImpl(nullptr)), std::runtime_error);
 }
 
 } // namespace exasol::udf::v2::internal

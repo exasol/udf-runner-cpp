@@ -7,6 +7,7 @@
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <exasol/udf/v2/exception.hpp>
 
@@ -28,21 +29,49 @@ using AssertionTerminator = std::function<void()>;
     std::source_location location,
     const AssertionTerminator& terminator = [] { std::abort(); });
 
-using AssertionFailureHandler = void (*)(const char*, std::source_location);
+class ScopedAssertionFailureTerminator
+{
+public:
+    explicit ScopedAssertionFailureTerminator(AssertionTerminator terminator);
+    ~ScopedAssertionFailureTerminator();
+    ScopedAssertionFailureTerminator(const ScopedAssertionFailureTerminator&)            = delete;
+    ScopedAssertionFailureTerminator& operator=(const ScopedAssertionFailureTerminator&) = delete;
+    ScopedAssertionFailureTerminator(ScopedAssertionFailureTerminator&&)                 = delete;
+    ScopedAssertionFailureTerminator& operator=(ScopedAssertionFailureTerminator&&)      = delete;
+
+private:
+    const AssertionTerminator* previous_;
+    AssertionTerminator terminator_;
+};
 
 [[noreturn]] void assertion_failure_with_abort(const char* expression,
                                                std::source_location location);
 
-inline void assertion_check(
-    const bool condition,
-    const char* expression,
-    const std::source_location location,
-    const AssertionFailureHandler failure_handler = &assertion_failure_with_abort)
+template <typename FailureHandler>
+inline void assertion_check(const bool condition,
+                            const char* expression,
+                            const std::source_location location,
+                            FailureHandler&& failure_handler)
 {
     if (!condition)
     {
-        failure_handler(expression, location);
+        std::forward<FailureHandler>(failure_handler)(expression, location);
     }
+}
+
+struct AssertionAbortHandler
+{
+    void operator()(const char* expression, const std::source_location location) const
+    {
+        assertion_failure_with_abort(expression, location);
+    }
+};
+
+inline void assertion_check(const bool condition,
+                            const char* expression,
+                            const std::source_location location)
+{
+    assertion_check(condition, expression, location, AssertionAbortHandler{});
 }
 
 } // namespace exasol::udf::v2::detail

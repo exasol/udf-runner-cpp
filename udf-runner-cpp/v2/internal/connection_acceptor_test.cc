@@ -1,6 +1,7 @@
 #include <exasol/udf/v2/internal/caller_thread_socket_connection_acceptor.hpp>
 #include <exasol/udf/v2/internal/connection.hpp>
 #include <exasol/udf/v2/linux_epoll.hpp>
+#include <exasol/udf/v2/assert.hpp>
 #include <recording_logging_provider.hpp>
 
 #include <array>
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -31,6 +33,7 @@ using exasol::udf::v2::EpollReadyEvent;
 using exasol::udf::v2::EpollRegistration;
 using exasol::udf::v2::EventFd;
 using exasol::udf::v2::LinuxEpoll;
+using exasol::udf::v2::detail::ScopedAssertionFailureTerminator;
 using exasol::udf::v2::internal::CallerThreadSocketConnectionAcceptor;
 using exasol::udf::v2::internal::ConnectionTimeout;
 using exasol::udf::v2::internal::ConnectionType;
@@ -40,6 +43,16 @@ using exasol::udf::v2::socket::Shutdown;
 using exasol::udf::v2::socket::Socket;
 using exasol::udf::v2::socket::SocketListener;
 using exasol::udf::v2::test_utils::RecordingLoggingProvider;
+
+TEST(ConnectionAcceptorTest, RejectsNullListener)
+{
+    ScopedAssertionFailureTerminator terminator{
+        [] { throw std::runtime_error("assertion terminator"); }};
+    RecordingLoggingProvider logging_provider;
+    EXPECT_THROW((CallerThreadSocketConnectionAcceptor(ConnectionType::Tcp, nullptr, nullptr,
+                                                       nullptr, logging_provider)),
+                 std::runtime_error);
+}
 
 class FakeSocket final : public Socket
 {

@@ -1,3 +1,4 @@
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/context_impl.hpp>
 
 #include "../common/interface_mocks.hpp"
@@ -7,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 
@@ -20,6 +22,13 @@ namespace
 
     using test::MockOpeningCallMessageBuilder;
     using test_support::MockContextState;
+
+    TEST(ContextImplTest, RejectsNullState)
+    {
+        exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+            [] { throw std::runtime_error("assertion terminator"); }};
+        EXPECT_THROW((ContextImpl(nullptr)), std::runtime_error);
+    }
 
     TEST(ContextImplTest, DelegatesQueriesWaitsAndBuilderCreation)
     {

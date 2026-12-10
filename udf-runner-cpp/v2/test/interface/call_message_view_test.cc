@@ -1,4 +1,5 @@
 #include "../common/protocol_test_utils.hpp"
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/call_message_builder_impl.hpp>
 #include <exasol/udf/v2/internal/call_message_view_impl.hpp>
 #include <exasol/udf/v2/internal/data_schema_view_impl.hpp>
@@ -10,6 +11,7 @@
 #include <arrow/c/bridge.h>
 
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -48,6 +50,13 @@ TEST(CallMessageViewTest, RejectsNullDecodedFrame)
             static_cast<void>(view);
         },
         "");
+}
+
+TEST(CallMessageViewTest, ReportsNullDecodedFrameBeforeTerminating)
+{
+    exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+        [] { throw std::runtime_error("assertion terminator"); }};
+    EXPECT_THROW((CallMessageViewImpl(nullptr)), std::runtime_error);
 }
 
 TEST(CallMessageViewTest, ImportsAndBuildsOutgoingArrowDataThroughInterface)

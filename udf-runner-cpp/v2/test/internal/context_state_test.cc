@@ -1,3 +1,4 @@
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/context_state.hpp>
 
 #include "../common/interface_mocks.hpp"
@@ -6,6 +7,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include <gmock/gmock.h>
@@ -27,6 +29,23 @@ namespace
     using test_support::make_control_message_view;
     using test_support::MockBackgroundThread;
     using test_support::StatefulBackgroundThreadFake;
+
+    TEST(ContextStateTest, RejectsNullBackgroundThread)
+    {
+        exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+            [] { throw std::runtime_error("assertion terminator"); }};
+        EXPECT_THROW((ContextState(EndpointRole::Client, nullptr)), std::runtime_error);
+    }
+
+    TEST(ContextStateTest, RejectsNullClock)
+    {
+        exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+            [] { throw std::runtime_error("assertion terminator"); }};
+        EXPECT_THROW((ContextState(EndpointRole::Client,
+                                   std::make_unique<testing::NiceMock<MockBackgroundThread>>(),
+                                   ContextState::NowFunction{})),
+                     std::runtime_error);
+    }
 
     TEST(ContextStateTest, UsesInjectedClockToCreateDeadlineWithoutSleeping)
     {
