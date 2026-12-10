@@ -176,10 +176,11 @@ TEST_F(RecordBatchSendQueueTest, SharedBudgetPaysDebtAcrossQueuedBatches)
 TEST_F(RecordBatchSendQueueTest, ZeroRowBatchIsSkippedAndDoesNotConsumeFirstBatchExemption)
 {
     const auto empty_batch = make_int64_batch(5)->Slice(0, 0);
-    enqueue(queue(), empty_batch, false);
+    enqueue(queue(), empty_batch, true);
+    EXPECT_TRUE(queue().empty());
 
-    enqueue(queue(), make_int64_batch(1), true);
-    expect_slice(queue(), 1, true);
+    enqueue(queue(), make_int64_batch(1), false);
+    expect_slice(queue(), 1, false);
     EXPECT_TRUE(queue().empty());
 }
 
@@ -202,14 +203,14 @@ TEST_F(RecordBatchSendQueueTest, ZeroSizedRowsCanBeDequeuedWithoutCreditAfterFir
     ASSERT_TRUE(queue().dequeue_slice().has_value());
 
     arrow::NullBuilder builder;
-    ASSERT_TRUE(builder.AppendNull().ok());
+    ASSERT_TRUE(builder.AppendNulls(3).ok());
     std::shared_ptr<arrow::Array> array;
     ASSERT_TRUE(builder.Finish(&array).ok());
     const auto zero_cost_batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("value", arrow::null())}), 1, {std::move(array)});
+        arrow::schema({arrow::field("value", arrow::null())}), 3, {std::move(array)});
     enqueue(queue(), zero_cost_batch, true);
 
-    expect_slice(queue(), 1, true);
+    expect_slice(queue(), 3, true);
     EXPECT_TRUE(queue().empty());
 }
 

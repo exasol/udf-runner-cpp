@@ -122,6 +122,22 @@ TEST(RecordBatchRowValueSizeCalculatorTest, EmptySchemaHasNoRowValueCost)
     EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 0);
 }
 
+TEST(RecordBatchRowValueSizeCalculatorTest, NullArrayRowsHaveNoValueCost)
+{
+    arrow::NullBuilder builder;
+    ASSERT_TRUE(builder.AppendNulls(3).ok());
+    std::shared_ptr<arrow::Array> array;
+    ASSERT_TRUE(builder.Finish(&array).ok());
+    const auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("value", arrow::null())}), 3, {std::move(array)});
+
+    for (auto row = std::int64_t{0}; row < batch->num_rows(); ++row)
+    {
+        EXPECT_EQ(calculate_record_batch_row_value_size_bytes(*batch, row), 0);
+    }
+    EXPECT_EQ(calculate_record_batch_value_size_bytes(*batch), 0);
+}
+
 TEST(RecordBatchRowValueSizeCalculatorTest, RejectsRowsOutsideTheBatch)
 {
     arrow::Int64Builder builder;
