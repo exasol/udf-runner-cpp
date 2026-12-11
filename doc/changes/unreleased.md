@@ -30,6 +30,9 @@ n/a
 
 ## Refactorings
 
+* Disabled Aspect ruleset usage telemetry
+* #170: Restricted borrowed Arrow record-batch access to the RecordBatchAccess friend class
+* #117: Specified pool-safe ownership and conversion between ArrowArrayWrapper and RecordBatchWrapper
 * #125: Added a Lima-derived Podman build container for reproducible v2 Bazel builds, pinned to Bazel 8.9.0
 * #121: Replaced direct FlatBuffer types in v2 message views with mockable, serialization-independent typed view wrappers
 * #111: Simplified v2 message-view presence APIs, split flow-control reset from send budget, removed builder encoding views, and retained control capabilities and call/control payloads in builder messages
@@ -38,7 +41,9 @@ n/a
 
 ## Internal
 
-- #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
+* #150: Added Hedron's Bazel compile commands extractor to v2 and documented
+  generating `compile_commands.json`
+* #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.
 * #143: Added a repository skill for writing design specifications with diagrams and focused C++ sketches
 * #111: Added parallel v2 regular-test Nox and CI runs for ASan, UBSan, and Valgrind
 * #111: Added independent Nox and CI jobs for v2 clang-tidy, clang-format, coverage, and Sonar analysis
