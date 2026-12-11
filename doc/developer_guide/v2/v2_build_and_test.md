@@ -96,12 +96,19 @@ compile commands extractor:
 
 ```bash
 cd udf-runner-cpp/v2
+bazel build //:compile_commands_prerequisites
 bazel run //:refresh_compile_commands
 ```
 
-The file is written to the v2 workspace root. The target includes v2 compile
-actions and filters external dependency actions. Rerun the command after
-changing Bazel build targets or their configuration.
+Build `//:compile_commands_prerequisites` before refreshing the database.
+The compile commands extractor reads compile actions to create the database,
+but those actions alone do not build their outputs. The prerequisite build is
+needed to materialize generated headers and include paths before CLion indexes
+the database.
+
+The file `compile_commands.json` is written to the v2 workspace root.
+The target includes v2 compile actions and filters external dependency actions.
+Rerun the command after changing Bazel build targets or their configuration.
 
 To use the database in CLion, open `compile_commands.json` and select **Open as
 Project**. CLion uses the v2 directory as the project root by default. To show

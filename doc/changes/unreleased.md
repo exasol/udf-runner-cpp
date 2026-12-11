@@ -40,6 +40,7 @@
 
 ## Internal
 
+* Build prerequisites before refreshing the v2 compilation database
 * #174: Kept the scoped assertion test override out of the public v2 header
 * #150: Added Hedron's Bazel compile commands extractor to v2 and documented
   generating `compile_commands.json`
