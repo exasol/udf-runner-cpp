@@ -2,10 +2,15 @@
 
 #include <cstdio>
 #include <sstream>
-#include <utility>
 
 namespace exasol::udf::v2::detail
 {
+
+const AssertionTerminator*& active_assertion_terminator()
+{
+    static thread_local const AssertionTerminator* active = nullptr;
+    return active;
+}
 
 std::string format_stacktrace_entry(const std::size_t frame_number,
                                     const std::string_view description,
@@ -49,6 +54,17 @@ std::string format_assertion_failure(const Exception& error)
     std::fflush(stderr);
     terminator();
     std::unreachable();
+}
+
+[[noreturn]] void assertion_failure_with_abort(const char* expression,
+                                               const std::source_location location)
+{
+    if (const AssertionTerminator* active_terminator = active_assertion_terminator();
+        active_terminator != nullptr)
+    {
+        assertion_failure(expression, location, *active_terminator);
+    }
+    assertion_failure(expression, location);
 }
 
 } // namespace exasol::udf::v2::detail

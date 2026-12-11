@@ -1,11 +1,14 @@
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/context_impl.hpp>
 
+#include "internal/assert_test_support.hpp"
 #include "../common/interface_mocks.hpp"
 #include "context_state_mock.hpp"
 #include "stream_management_test_utils.hpp"
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -18,8 +21,19 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
+    struct AssertionTerminatorSignal final : std::exception
+    {
+    };
+
     using test::MockOpeningCallMessageBuilder;
     using test_support::MockContextState;
+
+    TEST(ContextImplTest, RejectsNullState)
+    {
+        exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+            [] { throw AssertionTerminatorSignal{}; }};
+        EXPECT_THROW((ContextImpl(nullptr)), AssertionTerminatorSignal);
+    }
 
     TEST(ContextImplTest, DelegatesQueriesWaitsAndBuilderCreation)
     {

@@ -723,6 +723,7 @@ cc_test(
     srcs = ["internal/connection_acceptor_test.cc"],
     copts = ["-std=c++23"],
     deps = [
+        ":assert_test_support",
         ":connection_acceptor__internal_caller_thread_socket_connection_acceptor_cc",
         ":connection_acceptor__internal_connection_cc",
         ":logging_utils_test_cases",
@@ -951,12 +952,22 @@ cc_library(
     linkopts = ["-lstdc++exp"],
 )
 
+cc_library(
+    name = "assert_test_support",
+    srcs = ["internal/assert_test_support.cpp"],
+    testonly = True,
+    hdrs = ["internal/assert_test_support.hpp"],
+    copts = ["-std=c++23"],
+    deps = [":exception"],
+)
+
 cc_test(
     name = "exception_test",
     srcs = ["exception_test.cc"],
     copts = ["-std=c++23"],
     tags = ["no-mull"],
     deps = [
+        ":assert_test_support",
         ":exception",
         "@googletest//:gtest_main",
     ],

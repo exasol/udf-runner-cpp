@@ -1,3 +1,4 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -36,6 +37,7 @@ cc_test(
     ],
     copts = ["-std=c++23"],
     deps = [
+        "//:assert_test_support",
         "//:interface_internal__internal_context_state_cc",
         "//:interface_internal__internal_stream_registry_cc",
         "//:interface_impl__interface_call_message_builder_cc",
@@ -55,6 +57,7 @@ cc_test(
     ],
     copts = ["-std=c++23"],
     deps = [
+        "//:assert_test_support",
         "//:interface_internal__internal_context_impl_cc",
         "//:interface_internal__internal_call_impl_cc",
         "//:interface_internal__internal_control_stream_impl_cc",
