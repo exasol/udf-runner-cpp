@@ -29,6 +29,8 @@ using AssertionTerminator = std::function<void()>;
     std::source_location location,
     const AssertionTerminator& terminator = [] { std::abort(); });
 
+// Temporarily overrides assertion termination on the current thread so tests can observe
+// assertion failures without aborting the process.
 class ScopedAssertionFailureTerminator
 {
 public:
