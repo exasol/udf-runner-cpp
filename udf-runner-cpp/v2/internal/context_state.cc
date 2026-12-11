@@ -19,8 +19,8 @@ ContextState::ContextState(const EndpointRole endpoint_role,
       now_(std::move(now)),
       stream_registry_(endpoint_role)
 {
-    EXASOL_UDF_ASSERT(background_thread_ != nullptr);
-    EXASOL_UDF_ASSERT(now_);
+    EXASOL_UDF_ASSERT_ALWAYS(background_thread_ != nullptr);
+    EXASOL_UDF_ASSERT_ALWAYS(now_);
 }
 
 ContextState::~ContextState()
@@ -334,7 +334,7 @@ interface::Result<void> ContextState::send_call_message(
         // After enqueue accepts CloseCall, the registry must record the local close. The stream
         // was checked above, and only this worker thread mutates the registry, so failure means
         // an internal invariant was violated.
-        EXASOL_UDF_ASSERT(stream_registry_.mark_local_close_accepted(stream_id));
+        EXASOL_UDF_ASSERT_ALWAYS(stream_registry_.mark_local_close_accepted(stream_id));
     }
     return interface::Result<void>::success();
 }

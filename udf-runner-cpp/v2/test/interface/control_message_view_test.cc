@@ -1,12 +1,25 @@
 #include "../common/protocol_test_utils.hpp"
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/control_message_view_impl.hpp>
+
+#include "internal/assert_test_support.hpp"
 
 #include <gtest/gtest.h>
 
+#include <exception>
 #include <type_traits>
 
 namespace exasol::udf::v2::internal
 {
+
+namespace
+{
+
+    struct AssertionTerminatorSignal final : std::exception
+    {
+    };
+
+} // namespace
 
 static_assert(std::is_abstract_v<interface::ControlMessageView>);
 static_assert(std::is_abstract_v<interface::ServerCapabilitiesView>);
@@ -31,6 +44,13 @@ TEST(ControlMessageViewTest, RejectsNullDecodedFrame)
             static_cast<void>(view);
         },
         "");
+}
+
+TEST(ControlMessageViewTest, ReportsNullDecodedFrameBeforeTerminating)
+{
+    exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+        [] { throw AssertionTerminatorSignal{}; }};
+    EXPECT_THROW((ControlMessageViewImpl(nullptr)), AssertionTerminatorSignal);
 }
 
 } // namespace exasol::udf::v2::internal

@@ -3,7 +3,7 @@
 
 ## Bug Fixes
 
-n/a
+- #174: Made debug assertions inactive under `NDEBUG` and added an always-on assertion variant; audited existing v2 assertion call sites.
 
 ## Features / Enhancements
 
@@ -40,6 +40,7 @@ n/a
 
 ## Internal
 
+* #174: Kept the scoped assertion test override out of the public v2 header
 * #150: Added Hedron's Bazel compile commands extractor to v2 and documented
   generating `compile_commands.json`
 * #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.

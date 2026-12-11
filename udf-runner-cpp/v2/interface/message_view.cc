@@ -56,7 +56,7 @@ std::unique_ptr<interface::ErrorView> CallMessageViewImpl::error() const
 CallMessageViewImpl::CallMessageViewImpl(std::shared_ptr<const protocol::DecodedFrame> frame)
     : decoded_frame_(std::move(frame))
 {
-    EXASOL_UDF_ASSERT(decoded_frame_ != nullptr);
+    EXASOL_UDF_ASSERT_ALWAYS(decoded_frame_ != nullptr);
 }
 
 std::unique_ptr<interface::CloseCallView> CallMessageViewImpl::close_call() const
