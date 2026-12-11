@@ -94,7 +94,7 @@ TEST(InboundMessageQueueTest, FutureDeadlineReturnsWhenTerminalOutcomeArrives)
 {
     test_utils::RecordingLoggingProvider logging_provider;
     InboundMessageQueue queue{logging_provider};
-    std::thread producer([&queue] {
+    std::jthread producer([&queue] {
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
         BackgroundThreadResult terminal_result{
             .event = Event::ShutdownRequested,
@@ -104,8 +104,6 @@ TEST(InboundMessageQueueTest, FutureDeadlineReturnsWhenTerminalOutcomeArrives)
 
     const auto result =
         queue.wait_until(std::chrono::steady_clock::now() + std::chrono::seconds{1});
-    producer.join();
-
     EXPECT_EQ(result.event, Event::ShutdownRequested);
     ASSERT_TRUE(result.error.has_value());
     EXPECT_EQ(result.error->message(), "closed");
