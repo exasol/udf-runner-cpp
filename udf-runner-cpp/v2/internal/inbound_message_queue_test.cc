@@ -34,8 +34,12 @@ TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityAndIsLatched)
     InboundMessageQueue queue;
     InboundMessage call_message{std::unique_ptr<interface::CallMessageView>{}};
     ASSERT_TRUE(queue.enqueue(call_message));
-    ASSERT_TRUE(queue.publish_terminal(interface::ErrorInfo{"transport", "socket closed"}));
-    ASSERT_TRUE(queue.publish_terminal(std::nullopt));
+    BackgroundThreadResult first_terminal_result{
+        .event = Event::ShutdownRequested,
+        .error = interface::ErrorInfo{"transport", "socket closed"}};
+    BackgroundThreadResult second_terminal_result{.event = Event::ShutdownRequested};
+    ASSERT_TRUE(queue.enqueue(first_terminal_result));
+    ASSERT_TRUE(queue.enqueue(second_terminal_result));
 
     const auto result = queue.wait_until(std::nullopt);
 
@@ -52,7 +56,8 @@ TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityAndIsLatched)
 TEST(InboundMessageQueueTest, TerminalOutcomeWithoutErrorIsLatched)
 {
     InboundMessageQueue queue;
-    ASSERT_TRUE(queue.publish_terminal(std::nullopt));
+    BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested};
+    ASSERT_TRUE(queue.enqueue(terminal_result));
 
     const auto result = queue.wait_until(std::nullopt);
 
@@ -81,7 +86,10 @@ TEST(InboundMessageQueueTest, FutureDeadlineReturnsWhenTerminalOutcomeArrives)
     InboundMessageQueue queue;
     std::thread producer([&queue] {
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
-        EXPECT_TRUE(queue.publish_terminal(interface::ErrorInfo{"transport", "closed"}));
+        BackgroundThreadResult terminal_result{
+            .event = Event::ShutdownRequested,
+            .error = interface::ErrorInfo{"transport", "closed"}};
+        EXPECT_TRUE(queue.enqueue(terminal_result));
     });
 
     const auto result =

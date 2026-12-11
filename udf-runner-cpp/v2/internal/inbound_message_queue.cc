@@ -19,12 +19,15 @@ bool InboundMessageQueue::enqueue(InboundMessage& message)
     return false;
 }
 
-bool InboundMessageQueue::publish_terminal(std::optional<interface::ErrorInfo> error)
+bool InboundMessageQueue::enqueue(BackgroundThreadResult& result)
 {
-    auto result = std::make_unique<BackgroundThreadResult>(
-        BackgroundThreadResult{.event = Event::ShutdownRequested, .error = std::move(error)});
     auto entry = std::make_shared<EntryValue>(std::in_place_index<1>, std::move(result));
-    return queue_.enqueue(entry);
+    if (queue_.enqueue(entry))
+    {
+        return true;
+    }
+    result = std::move(std::get<BackgroundThreadResult>(*entry));
+    return false;
 }
 
 BackgroundThreadResult InboundMessageQueue::wait_until(
@@ -68,10 +71,10 @@ void InboundMessageQueue::observe(EntryValue&& entry)
         return;
     }
 
-    const auto& result = std::get<std::unique_ptr<BackgroundThreadResult>>(entry);
+    auto& result = std::get<BackgroundThreadResult>(entry);
     if (!terminal_result_.has_value())
     {
-        terminal_result_.emplace(*result);
+        terminal_result_.emplace(std::move(result));
     }
 }
 

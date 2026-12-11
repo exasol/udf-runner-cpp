@@ -24,11 +24,9 @@ public:
     InboundMessageQueue(InboundMessageQueue&&)                 = delete;
     InboundMessageQueue& operator=(InboundMessageQueue&&)      = delete;
 
-    /// Enqueues a verified message. Ownership transfers only on success.
+    /// Enqueues a verified message or terminal outcome. Ownership transfers only on success.
     [[nodiscard]] bool enqueue(InboundMessage& message);
-
-    /// Publishes the background component's terminal outcome.
-    [[nodiscard]] bool publish_terminal(std::optional<interface::ErrorInfo> error);
+    [[nodiscard]] bool enqueue(BackgroundThreadResult& result);
 
     /// Waits for messages or a terminal outcome until an optional deadline.
     [[nodiscard]] BackgroundThreadResult wait_until(
@@ -38,7 +36,7 @@ public:
     [[nodiscard]] InboundBatch dequeue_available();
 
 private:
-    using EntryValue = std::variant<InboundMessage, std::unique_ptr<BackgroundThreadResult>>;
+    using EntryValue = std::variant<InboundMessage, BackgroundThreadResult>;
     using QueueEntry = std::shared_ptr<EntryValue>;
     using Clock      = std::chrono::steady_clock;
 
