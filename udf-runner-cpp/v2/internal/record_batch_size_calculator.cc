@@ -25,6 +25,8 @@ namespace
     template <typename BinaryArray>
     const BinaryArray& binary_array(const arrow::Array& array)
     {
+        // Arrow arrays may originate from user-provided C data, so verify the concrete class
+        // before calling its typed value accessors instead of relying only on type_id().
         if (const auto* typed_array = dynamic_cast<const BinaryArray*>(&array))
         {
             return *typed_array;
