@@ -6,7 +6,7 @@ namespace exasol::udf::v2::detail
 {
 
 ScopedAssertionFailureTerminator::ScopedAssertionFailureTerminator(AssertionTerminator terminator)
-    : previous_(active_assertion_terminator()), terminator_(std::move(terminator))
+    : terminator_(std::move(terminator))
 {
     active_assertion_terminator() = &terminator_;
 }

@@ -19,7 +19,7 @@ public:
     ScopedAssertionFailureTerminator& operator=(ScopedAssertionFailureTerminator&&)      = delete;
 
 private:
-    const AssertionTerminator* previous_;
+    const AssertionTerminator* previous_ = active_assertion_terminator();
     AssertionTerminator terminator_;
 };
 
