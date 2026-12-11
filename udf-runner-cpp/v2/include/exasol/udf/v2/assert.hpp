@@ -61,7 +61,7 @@ inline void assertion_check(const bool condition,
 
 struct AssertionAbortHandler
 {
-    void operator()(const char* expression, const std::source_location location) const
+    [[noreturn]] void operator()(const char* expression, const std::source_location location) const
     {
         assertion_failure_with_abort(expression, location);
     }

@@ -9,7 +9,11 @@ namespace exasol::udf::v2::detail
 namespace
 {
 
-    thread_local const AssertionTerminator* active_assertion_terminator = nullptr;
+    const AssertionTerminator*& active_assertion_terminator()
+    {
+        static thread_local const AssertionTerminator* active = nullptr;
+        return active;
+    }
 
 } // namespace
 
@@ -60,22 +64,22 @@ std::string format_assertion_failure(const Exception& error)
 [[noreturn]] void assertion_failure_with_abort(const char* expression,
                                                const std::source_location location)
 {
-    if (active_assertion_terminator != nullptr)
+    if (active_assertion_terminator() != nullptr)
     {
-        assertion_failure(expression, location, *active_assertion_terminator);
+        assertion_failure(expression, location, *active_assertion_terminator());
     }
     assertion_failure(expression, location);
 }
 
 ScopedAssertionFailureTerminator::ScopedAssertionFailureTerminator(AssertionTerminator terminator)
-    : previous_(active_assertion_terminator), terminator_(std::move(terminator))
+    : previous_(active_assertion_terminator()), terminator_(std::move(terminator))
 {
-    active_assertion_terminator = &terminator_;
+    active_assertion_terminator() = &terminator_;
 }
 
 ScopedAssertionFailureTerminator::~ScopedAssertionFailureTerminator()
 {
-    active_assertion_terminator = previous_;
+    active_assertion_terminator() = previous_;
 }
 
 } // namespace exasol::udf::v2::detail

@@ -5,10 +5,18 @@
 #include <gtest/gtest.h>
 
 #include <type_traits>
-#include <stdexcept>
 
 namespace exasol::udf::v2::internal
 {
+
+namespace
+{
+
+    struct AssertionTerminatorSignal final
+    {
+    };
+
+} // namespace
 
 static_assert(std::is_abstract_v<interface::ControlMessageView>);
 static_assert(std::is_abstract_v<interface::ServerCapabilitiesView>);
@@ -38,8 +46,8 @@ TEST(ControlMessageViewTest, RejectsNullDecodedFrame)
 TEST(ControlMessageViewTest, ReportsNullDecodedFrameBeforeTerminating)
 {
     exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-        [] { throw std::runtime_error("assertion terminator"); }};
-    EXPECT_THROW((ControlMessageViewImpl(nullptr)), std::runtime_error);
+        [] { throw AssertionTerminatorSignal{}; }};
+    EXPECT_THROW((ControlMessageViewImpl(nullptr)), AssertionTerminatorSignal);
 }
 
 } // namespace exasol::udf::v2::internal

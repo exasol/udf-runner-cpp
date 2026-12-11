@@ -8,7 +8,6 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
-#include <stdexcept>
 #include <string_view>
 #include <utility>
 
@@ -20,14 +19,18 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
+    struct AssertionTerminatorSignal final
+    {
+    };
+
     using test::MockOpeningCallMessageBuilder;
     using test_support::MockContextState;
 
     TEST(ContextImplTest, RejectsNullState)
     {
         exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-            [] { throw std::runtime_error("assertion terminator"); }};
-        EXPECT_THROW((ContextImpl(nullptr)), std::runtime_error);
+            [] { throw AssertionTerminatorSignal{}; }};
+        EXPECT_THROW((ContextImpl(nullptr)), AssertionTerminatorSignal);
     }
 
     TEST(ContextImplTest, DelegatesQueriesWaitsAndBuilderCreation)

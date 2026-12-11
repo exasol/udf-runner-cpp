@@ -28,6 +28,10 @@
 namespace
 {
 
+struct AssertionTerminatorSignal final
+{
+};
+
 using exasol::udf::v2::EpollInterest;
 using exasol::udf::v2::EpollReadyEvent;
 using exasol::udf::v2::EpollRegistration;
@@ -46,12 +50,11 @@ using exasol::udf::v2::test_utils::RecordingLoggingProvider;
 
 TEST(ConnectionAcceptorTest, RejectsNullListener)
 {
-    ScopedAssertionFailureTerminator terminator{
-        [] { throw std::runtime_error("assertion terminator"); }};
+    ScopedAssertionFailureTerminator terminator{[] { throw AssertionTerminatorSignal{}; }};
     RecordingLoggingProvider logging_provider;
     EXPECT_THROW((CallerThreadSocketConnectionAcceptor(ConnectionType::Tcp, nullptr, nullptr,
                                                        nullptr, logging_provider)),
-                 std::runtime_error);
+                 AssertionTerminatorSignal);
 }
 
 class FakeSocket final : public Socket
@@ -360,28 +363,26 @@ TEST(CallerThreadSocketConnectionAcceptorTest, ShutdownSignalsButDoesNotDestroyL
 
 TEST(CallerThreadSocketConnectionAcceptorTest, RejectsNullEpoll)
 {
-    ScopedAssertionFailureTerminator terminator{
-        [] { throw std::runtime_error("assertion terminator"); }};
+    ScopedAssertionFailureTerminator terminator{[] { throw AssertionTerminatorSignal{}; }};
     RecordingLoggingProvider logging_provider;
     int destruction_count = 0;
     EXPECT_THROW(
         (CallerThreadSocketConnectionAcceptor(
             ConnectionType::Tcp, std::make_unique<FakeSocketListener>(nullptr, &destruction_count),
             nullptr, std::make_unique<FakeEventFd>(), logging_provider)),
-        std::runtime_error);
+        AssertionTerminatorSignal);
 }
 
 TEST(CallerThreadSocketConnectionAcceptorTest, RejectsNullShutdownEvent)
 {
-    ScopedAssertionFailureTerminator terminator{
-        [] { throw std::runtime_error("assertion terminator"); }};
+    ScopedAssertionFailureTerminator terminator{[] { throw AssertionTerminatorSignal{}; }};
     RecordingLoggingProvider logging_provider;
     int destruction_count = 0;
     EXPECT_THROW(
         (CallerThreadSocketConnectionAcceptor(
             ConnectionType::Tcp, std::make_unique<FakeSocketListener>(nullptr, &destruction_count),
             std::make_unique<FakeEpoll>(), nullptr, logging_provider)),
-        std::runtime_error);
+        AssertionTerminatorSignal);
 }
 
 TEST(CallerThreadSocketConnectionAcceptorTest, TerminatesForMissingDependencies)

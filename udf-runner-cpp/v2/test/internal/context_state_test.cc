@@ -7,7 +7,6 @@
 #include <chrono>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <utility>
 
 #include <gmock/gmock.h>
@@ -17,6 +16,10 @@ namespace exasol::udf::v2::internal
 {
 namespace
 {
+
+    struct AssertionTerminatorSignal final
+    {
+    };
 
     using test_support::ForeignCallMessageBuilder;
     using test_support::ForeignControlMessageBuilder;
@@ -33,18 +36,18 @@ namespace
     TEST(ContextStateTest, RejectsNullBackgroundThread)
     {
         exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-            [] { throw std::runtime_error("assertion terminator"); }};
-        EXPECT_THROW((ContextState(EndpointRole::Client, nullptr)), std::runtime_error);
+            [] { throw AssertionTerminatorSignal{}; }};
+        EXPECT_THROW((ContextState(EndpointRole::Client, nullptr)), AssertionTerminatorSignal);
     }
 
     TEST(ContextStateTest, RejectsNullClock)
     {
         exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-            [] { throw std::runtime_error("assertion terminator"); }};
+            [] { throw AssertionTerminatorSignal{}; }};
         EXPECT_THROW((ContextState(EndpointRole::Client,
                                    std::make_unique<testing::NiceMock<MockBackgroundThread>>(),
                                    ContextState::NowFunction{})),
-                     std::runtime_error);
+                     AssertionTerminatorSignal);
     }
 
     TEST(ContextStateTest, UsesInjectedClockToCreateDeadlineWithoutSleeping)
@@ -305,7 +308,8 @@ namespace
 
         EXPECT_CALL(*background_ptr, enqueue_outbound_message(testing::_))
             .Times(2)
-            .WillRepeatedly([&](OutboundMessage& message) {
+            .WillRepeatedly([background_ptr, &enqueue_count, &state_ptr,
+                             stream_id](OutboundMessage& message) {
                 const bool accepted = background_ptr->accept_outbound_message(message);
                 ++enqueue_count;
                 if (enqueue_count == 2)
@@ -319,17 +323,19 @@ namespace
                 }
                 return accepted;
             });
-        EXPECT_CALL(*background_ptr, dequeue_inbound_messages()).Times(2).WillRepeatedly([&] {
-            if (++dequeue_count == 1)
-            {
-                return InboundBatch{};
-            }
-            InboundBatch batch;
-            std::unique_ptr<interface::CallMessageView> peer_close =
-                make_call_message_view(stream_id, false, true);
-            batch.emplace_back(std::move(peer_close));
-            return batch;
-        });
+        EXPECT_CALL(*background_ptr, dequeue_inbound_messages())
+            .Times(2)
+            .WillRepeatedly([&dequeue_count, stream_id] {
+                if (++dequeue_count == 1)
+                {
+                    return InboundBatch{};
+                }
+                InboundBatch batch;
+                std::unique_ptr<interface::CallMessageView> peer_close =
+                    make_call_message_view(stream_id, false, true);
+                batch.emplace_back(std::move(peer_close));
+                return batch;
+            });
 
         ContextState state{EndpointRole::Client, std::move(background)};
         state_ptr    = &state;
@@ -343,11 +349,11 @@ namespace
         ASSERT_NE(close, nullptr);
         close->close_call();
         exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-            [] { throw std::runtime_error("assertion terminator"); }};
+            [] { throw AssertionTerminatorSignal{}; }};
 
         EXPECT_THROW(static_cast<void>(
                          state.send_call_message(*opened.value, std::move(close), std::nullopt)),
-                     std::runtime_error);
+                     AssertionTerminatorSignal);
     }
 
     TEST(ContextStateTest, RejectsCallBuilderFromExpiredOwnerAndRetainsOwnership)

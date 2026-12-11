@@ -13,12 +13,20 @@
 #include <arrow/c/bridge.h>
 
 #include <memory>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 namespace exasol::udf::v2::internal
 {
+
+namespace
+{
+
+    struct AssertionTerminatorSignal final
+    {
+    };
+
+} // namespace
 
 using interface::ArrowSchemaPtr;
 
@@ -56,8 +64,8 @@ TEST(CallMessageViewTest, RejectsNullDecodedFrame)
 TEST(CallMessageViewTest, ReportsNullDecodedFrameBeforeTerminating)
 {
     exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-        [] { throw std::runtime_error("assertion terminator"); }};
-    EXPECT_THROW((CallMessageViewImpl(nullptr)), std::runtime_error);
+        [] { throw AssertionTerminatorSignal{}; }};
+    EXPECT_THROW((CallMessageViewImpl(nullptr)), AssertionTerminatorSignal);
 }
 
 // ArrowArrayWrapper transfers ownership from the C struct through its rvalue-reference constructor.
