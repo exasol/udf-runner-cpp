@@ -37,8 +37,9 @@ namespace
     template <typename BinaryArray>
     std::uint64_t row_binary_value_size_bytes(const arrow::Array& array, const std::int64_t row)
     {
-        return sizeof(std::int32_t) +
-               static_cast<std::uint64_t>(binary_array<BinaryArray>(array).value_length(row));
+        const auto value_bytes =
+            static_cast<std::uint64_t>(binary_array<BinaryArray>(array).value_length(row));
+        return array.IsNull(row) ? value_bytes : sizeof(std::int32_t) + value_bytes;
     }
 
     template <typename BinaryArray>
@@ -46,17 +47,7 @@ namespace
     {
         const auto null_count      = array.null_count();
         const auto non_null_values = static_cast<std::uint64_t>(array.length() - null_count);
-        auto value_bytes           = static_cast<std::uint64_t>(array.total_values_length());
-        if (null_count > 0)
-        {
-            for (auto row = std::int64_t{0}; row < array.length(); ++row)
-            {
-                if (array.IsNull(row))
-                {
-                    value_bytes -= static_cast<std::uint64_t>(array.value_length(row));
-                }
-            }
-        }
+        const auto value_bytes     = static_cast<std::uint64_t>(array.total_values_length());
         return value_bytes + non_null_values * sizeof(std::int32_t);
     }
 
@@ -75,29 +66,21 @@ namespace
         const auto width = array.type()->byte_width();
         if (width > 0)
         {
-            return array.IsNull(row) ? 0 : static_cast<std::uint64_t>(width);
+            return static_cast<std::uint64_t>(width);
         }
 
         switch (type_id)
         {
             case arrow::Type::BOOL:
-                return array.IsNull(row) ? 0 : 1;
+                return 1;
             case arrow::Type::STRING:
-                return array.IsNull(row)
-                           ? 0
-                           : row_binary_value_size_bytes<arrow::StringArray>(array, row);
+                return row_binary_value_size_bytes<arrow::StringArray>(array, row);
             case arrow::Type::BINARY:
-                return array.IsNull(row)
-                           ? 0
-                           : row_binary_value_size_bytes<arrow::BinaryArray>(array, row);
+                return row_binary_value_size_bytes<arrow::BinaryArray>(array, row);
             case arrow::Type::LARGE_STRING:
-                return array.IsNull(row)
-                           ? 0
-                           : row_binary_value_size_bytes<arrow::LargeStringArray>(array, row);
+                return row_binary_value_size_bytes<arrow::LargeStringArray>(array, row);
             case arrow::Type::LARGE_BINARY:
-                return array.IsNull(row)
-                           ? 0
-                           : row_binary_value_size_bytes<arrow::LargeBinaryArray>(array, row);
+                return row_binary_value_size_bytes<arrow::LargeBinaryArray>(array, row);
             default:
                 throw_unsupported_type(array);
         }
@@ -123,9 +106,7 @@ std::uint64_t ArrowRecordBatchSizeCalculator::calculate_batch_value_size_bytes(
     auto total = std::uint64_t{0};
     for (const auto& column : record_batch.columns())
     {
-        const auto& array = *column;
-        const auto non_null_values =
-            static_cast<std::uint64_t>(array.length() - array.null_count());
+        const auto& array  = *column;
         const auto type_id = array.type_id();
         if (type_id == arrow::Type::NA)
         {
@@ -139,14 +120,14 @@ std::uint64_t ArrowRecordBatchSizeCalculator::calculate_batch_value_size_bytes(
         const auto width = array.type()->byte_width();
         if (width > 0)
         {
-            total += non_null_values * static_cast<std::uint64_t>(width);
+            total += static_cast<std::uint64_t>(array.length()) * static_cast<std::uint64_t>(width);
             continue;
         }
 
         switch (array.type_id())
         {
             case arrow::Type::BOOL:
-                total += non_null_values;
+                total += static_cast<std::uint64_t>(array.length());
                 break;
             case arrow::Type::STRING:
                 total += batch_binary_value_size_bytes(binary_array<arrow::StringArray>(array));

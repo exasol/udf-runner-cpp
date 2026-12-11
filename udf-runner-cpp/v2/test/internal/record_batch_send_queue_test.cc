@@ -286,7 +286,7 @@ TEST_F(RecordBatchSendQueueTest, SlicedArraySizesOnlyItsVisibleValues)
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, NullRowsDoNotChargeValidityBitmapBytes)
+TEST_F(RecordBatchSendQueueTest, NullRowsCountFixedWidthSlotsButNotValidityBitmapBytes)
 {
     arrow::Int64Builder int64_builder;
     arrow::BooleanBuilder boolean_builder;
@@ -314,7 +314,8 @@ TEST_F(RecordBatchSendQueueTest, NullRowsDoNotChargeValidityBitmapBytes)
     const auto batch = source_batch->Slice(3, 2);
     enqueue(queue(), batch, true);
 
-    expect_slice(queue(), 2, true);
+    expect_slice(queue(), 1, false);
+    expect_slice(queue(), 1, true);
     EXPECT_TRUE(queue().empty());
 }
 

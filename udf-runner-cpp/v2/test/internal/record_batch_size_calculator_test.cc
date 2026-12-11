@@ -105,7 +105,7 @@ TEST(RecordBatchSizeCalculatorTest, CountsBinaryAndLargeStringPayloads)
     EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 19);
 }
 
-TEST(RecordBatchSizeCalculatorTest, ExcludesBinaryPayloadSpansForNullRows)
+TEST(RecordBatchSizeCalculatorTest, IncludesBinaryBufferBytesForNullRows)
 {
     const std::array<std::int32_t, 3> offsets = {0, 1, 4};
     const auto offset_buffer                  = arrow::Buffer::FromString(
@@ -120,8 +120,27 @@ TEST(RecordBatchSizeCalculatorTest, ExcludesBinaryPayloadSpansForNullRows)
 
     const ArrowRecordBatchSizeCalculator calculator;
     EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 5);
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 0);
-    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 5);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 3);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 8);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0) +
+                  calculator.calculate_row_value_size_bytes(*batch, 1),
+              calculator.calculate_batch_value_size_bytes(*batch));
+}
+
+TEST(RecordBatchSizeCalculatorTest, IncludesFixedWidthBufferSlotsForNullRows)
+{
+    arrow::Int32Builder builder;
+    ASSERT_TRUE(builder.AppendNull().ok());
+    ASSERT_TRUE(builder.Append(7).ok());
+    std::shared_ptr<arrow::Array> array;
+    ASSERT_TRUE(builder.Finish(&array).ok());
+    const auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("value", arrow::int32())}), 2, {std::move(array)});
+
+    const ArrowRecordBatchSizeCalculator calculator;
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 4);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 4);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 8);
 }
 
 TEST(RecordBatchSizeCalculatorTest, EmptySchemaHasNoRowValueCost)
