@@ -304,17 +304,16 @@ namespace
         ContextState* state_ptr   = nullptr;
         std::size_t enqueue_count = 0;
         std::size_t dequeue_count = 0;
-        const auto stream_id      = k_first_client_stream_id;
 
         EXPECT_CALL(*background_ptr, enqueue_outbound_message(testing::_))
             .Times(2)
-            .WillRepeatedly([background_ptr, &enqueue_count, &state_ptr,
-                             stream_id](OutboundMessage& message) {
+            .WillRepeatedly([background_ptr, &enqueue_count, &state_ptr](OutboundMessage& message) {
                 const bool accepted = background_ptr->accept_outbound_message(message);
                 ++enqueue_count;
                 if (enqueue_count == 2)
                 {
-                    const auto received = state_ptr->receive_call_message(stream_id, std::nullopt);
+                    const auto received =
+                        state_ptr->receive_call_message(k_first_client_stream_id, std::nullopt);
                     EXPECT_TRUE(received);
                     if (received)
                     {
@@ -325,14 +324,14 @@ namespace
             });
         EXPECT_CALL(*background_ptr, dequeue_inbound_messages())
             .Times(2)
-            .WillRepeatedly([&dequeue_count, stream_id] {
+            .WillRepeatedly([&dequeue_count] {
                 if (++dequeue_count == 1)
                 {
                     return InboundBatch{};
                 }
                 InboundBatch batch;
                 std::unique_ptr<interface::CallMessageView> peer_close =
-                    make_call_message_view(stream_id, false, true);
+                    make_call_message_view(k_first_client_stream_id, false, true);
                 batch.emplace_back(std::move(peer_close));
                 return batch;
             });
