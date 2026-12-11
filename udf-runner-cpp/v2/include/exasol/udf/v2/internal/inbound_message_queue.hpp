@@ -27,7 +27,7 @@ public:
 
     /// Enqueues a verified message or terminal outcome. Ownership transfers only on success.
     [[nodiscard]] bool enqueue(InboundMessage& message);
-    [[nodiscard]] bool enqueue(BackgroundThreadResult& result);
+    [[nodiscard]] bool enqueue(const BackgroundThreadResult& result);
 
     /// Waits for messages or a terminal outcome until an optional deadline.
     [[nodiscard]] BackgroundThreadResult wait_until(
@@ -46,8 +46,8 @@ private:
     void collect_available();
     [[nodiscard]] BackgroundThreadResult current_result() const;
 
-    provider::logging::LoggingProviderIf& logging_provider_;
     BlockingReaderWriterQueue<QueueEntry> queue_;
+    provider::logging::LoggingProviderIf& logging_provider_;
     InboundBatch staged_messages_;
     std::optional<BackgroundThreadResult> terminal_result_;
 };

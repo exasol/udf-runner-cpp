@@ -10,8 +10,7 @@
 namespace exasol::udf::v2::internal
 {
 
-InboundMessageQueue::InboundMessageQueue(
-    provider::logging::LoggingProviderIf& logging_provider)
+InboundMessageQueue::InboundMessageQueue(provider::logging::LoggingProviderIf& logging_provider)
     : logging_provider_(logging_provider)
 {
 }
@@ -27,15 +26,10 @@ bool InboundMessageQueue::enqueue(InboundMessage& message)
     return false;
 }
 
-bool InboundMessageQueue::enqueue(BackgroundThreadResult& result)
+bool InboundMessageQueue::enqueue(const BackgroundThreadResult& result)
 {
-    auto entry = std::make_shared<EntryValue>(std::in_place_index<1>, std::move(result));
-    if (queue_.enqueue(entry))
-    {
-        return true;
-    }
-    result = std::move(std::get<BackgroundThreadResult>(*entry));
-    return false;
+    auto entry = std::make_shared<EntryValue>(std::in_place_index<1>, result);
+    return queue_.enqueue(entry);
 }
 
 BackgroundThreadResult InboundMessageQueue::wait_until(
@@ -87,7 +81,8 @@ void InboundMessageQueue::observe(EntryValue&& entry)
     else
     {
         utils::logging::log_warning(
-            logging_provider_, "Ignoring additional terminal result because one is already latched.",
+            logging_provider_,
+            "Ignoring additional terminal result because one is already latched.",
             std::source_location::current());
     }
 }

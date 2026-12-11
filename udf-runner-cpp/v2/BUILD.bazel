@@ -556,7 +556,9 @@ cc_source_group(
     deps = [
         ":interface_api",
         ":interface_impl_headers",
+        ":logging_utils",
         ":moodycamel_queues",
+        ":providers",
     ],
 )
 
@@ -566,6 +568,7 @@ cc_test(
     copts = ["-std=c++23"],
     deps = [
         ":inbound_message_queue",
+        ":recording_logging_provider_test_utils",
         "@googletest//:gtest_main",
     ],
 )

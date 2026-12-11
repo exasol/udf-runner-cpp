@@ -1,5 +1,5 @@
 #include <exasol/udf/v2/internal/inbound_message_queue.hpp>
-#include <exasol/udf/v2/test_utils/recording_logging_provider.hpp>
+#include <recording_logging_provider.hpp>
 
 #include <gtest/gtest.h>
 
