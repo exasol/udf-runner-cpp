@@ -13,42 +13,71 @@
 namespace exasol::udf::v2::internal
 {
 
-TEST(RecordBatchSizeCalculatorTest, CountsValuesAndStringPrefixesButNoArrowMetadata)
+TEST(RecordBatchSizeCalculatorTest, CountsFixedWidthValues)
 {
     arrow::Int64Builder int_builder;
     ASSERT_TRUE(int_builder.AppendValues({1, 2, 3}).ok());
     std::shared_ptr<arrow::Array> int_array;
     ASSERT_TRUE(int_builder.Finish(&int_array).ok());
 
+    const auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("int", arrow::int64())}), 3, {int_array});
+
+    const ArrowRecordBatchSizeCalculator calculator;
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 8);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 8);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 2), 8);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 24);
+}
+
+TEST(RecordBatchSizeCalculatorTest, CountsBooleanValues)
+{
     arrow::BooleanBuilder bool_builder;
     ASSERT_TRUE(bool_builder.AppendValues(std::vector<bool>{true, false, true}).ok());
     std::shared_ptr<arrow::Array> bool_array;
     ASSERT_TRUE(bool_builder.Finish(&bool_array).ok());
+    const auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("bool", arrow::boolean())}), 3, {bool_array});
 
+    const ArrowRecordBatchSizeCalculator calculator;
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 1);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 1);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 2), 1);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 3);
+}
+
+TEST(RecordBatchSizeCalculatorTest, CountsStringEncodedValueSizes)
+{
     arrow::StringBuilder string_builder;
     ASSERT_TRUE(string_builder.Append("x").ok());
     ASSERT_TRUE(string_builder.AppendNull().ok());
     ASSERT_TRUE(string_builder.Append("").ok());
     std::shared_ptr<arrow::Array> string_array;
     ASSERT_TRUE(string_builder.Finish(&string_array).ok());
-
     const auto batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("int", arrow::int64()), arrow::field("bool", arrow::boolean()),
-                       arrow::field("string", arrow::utf8())}),
-        3, {int_array, bool_array, string_array});
+        arrow::schema({arrow::field("string", arrow::utf8())}), 3, {string_array});
 
     const ArrowRecordBatchSizeCalculator calculator;
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 14);
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 9);
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 2), 13);
-    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 36);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 5);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 0);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 2), 4);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 9);
+}
 
-    auto sum_of_row_sizes = std::uint64_t{0};
-    for (auto row = std::int64_t{0}; row < batch->num_rows(); ++row)
-    {
-        sum_of_row_sizes += calculator.calculate_row_value_size_bytes(*batch, row);
-    }
-    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), sum_of_row_sizes);
+TEST(RecordBatchSizeCalculatorTest, ExcludesArrowMetadataBytes)
+{
+    arrow::StringBuilder string_builder;
+    ASSERT_TRUE(string_builder.Append("").ok());
+    ASSERT_TRUE(string_builder.AppendNull().ok());
+    std::shared_ptr<arrow::Array> string_array;
+    ASSERT_TRUE(string_builder.Finish(&string_array).ok());
+    const auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("string", arrow::utf8())}), 2, {string_array});
+
+    const ArrowRecordBatchSizeCalculator calculator;
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 4);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 0);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 4);
 }
 
 TEST(RecordBatchSizeCalculatorTest, RejectsDictionaryTypes)
