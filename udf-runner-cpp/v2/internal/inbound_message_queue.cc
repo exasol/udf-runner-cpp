@@ -1,3 +1,4 @@
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/inbound_message_queue.hpp>
 #include <exasol/udf/v2/utils/log_utils.h>
 
@@ -28,6 +29,7 @@ bool InboundMessageQueue::enqueue(InboundMessage& message)
 
 bool InboundMessageQueue::enqueue(const BackgroundThreadResult& result)
 {
+    EXASOL_UDF_ASSERT(result.event == Event::ShutdownRequested);
     auto entry = std::make_shared<EntryValue>(std::in_place_index<1>, result);
     return queue_.enqueue(entry);
 }

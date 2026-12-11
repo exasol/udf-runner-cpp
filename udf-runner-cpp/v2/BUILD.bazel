@@ -554,6 +554,7 @@ cc_source_group(
     includes = ["include"],
     copts = ["-std=c++23"],
     deps = [
+        ":exception",
         ":interface_api",
         ":interface_impl_headers",
         ":logging_utils",

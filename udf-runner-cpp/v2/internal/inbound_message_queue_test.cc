@@ -59,6 +59,15 @@ TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityAndIsLatched)
     EXPECT_EQ(messages[0].index(), 0);
 }
 
+TEST(InboundMessageQueueTest, EnqueueRejectsNonterminalBackgroundEvents)
+{
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueue queue{logging_provider};
+    const BackgroundThreadResult invalid_result{.event = Event::DeadlineExpired};
+
+    EXPECT_DEATH(static_cast<void>(queue.enqueue(invalid_result)), "Assertion failed");
+}
+
 TEST(InboundMessageQueueTest, TerminalOutcomeWithoutErrorIsLatched)
 {
     test_utils::RecordingLoggingProvider logging_provider;

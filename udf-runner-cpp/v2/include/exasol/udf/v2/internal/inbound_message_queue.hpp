@@ -25,8 +25,10 @@ public:
     InboundMessageQueue(InboundMessageQueue&&)                 = delete;
     InboundMessageQueue& operator=(InboundMessageQueue&&)      = delete;
 
-    /// Enqueues a verified message or terminal outcome. Ownership transfers only on success.
+    /// Enqueues a verified message. Ownership transfers only on success.
     [[nodiscard]] bool enqueue(InboundMessage& message);
+
+    /// Enqueues a terminal outcome. The event must be ShutdownRequested.
     [[nodiscard]] bool enqueue(const BackgroundThreadResult& result);
 
     /// Waits for messages or a terminal outcome until an optional deadline.
