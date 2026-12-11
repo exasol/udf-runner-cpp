@@ -12,6 +12,7 @@
 #include <arrow/api.h>
 #include <arrow/c/bridge.h>
 
+#include <exception>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -22,7 +23,7 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
-    struct AssertionTerminatorSignal final
+    struct AssertionTerminatorSignal final : std::exception
     {
     };
 

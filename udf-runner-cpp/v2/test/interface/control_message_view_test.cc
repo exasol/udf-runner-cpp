@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <exception>
 #include <type_traits>
 
 namespace exasol::udf::v2::internal
@@ -12,7 +13,7 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
-    struct AssertionTerminatorSignal final
+    struct AssertionTerminatorSignal final : std::exception
     {
     };
 

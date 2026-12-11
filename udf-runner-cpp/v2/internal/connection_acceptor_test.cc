@@ -28,7 +28,7 @@
 namespace
 {
 
-struct AssertionTerminatorSignal final
+struct AssertionTerminatorSignal final : std::exception
 {
 };
 

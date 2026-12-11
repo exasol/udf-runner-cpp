@@ -5,6 +5,7 @@
 #include "stream_management_test_utils.hpp"
 
 #include <chrono>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -17,7 +18,7 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
-    struct AssertionTerminatorSignal final
+    struct AssertionTerminatorSignal final : std::exception
     {
     };
 

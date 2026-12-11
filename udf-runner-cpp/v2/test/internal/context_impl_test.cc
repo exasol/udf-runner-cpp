@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -19,7 +20,7 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
-    struct AssertionTerminatorSignal final
+    struct AssertionTerminatorSignal final : std::exception
     {
     };
 
