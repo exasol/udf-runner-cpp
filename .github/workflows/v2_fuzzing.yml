@@ -29,13 +29,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang curl
           pipx install poetry
           poetry install --no-interaction --no-ansi --only main
-      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+      - uses: bazel-contrib/setup-bazel@104e3eea9447cdaa4b00d0fb46191a3985d26ab3 # 0.19.1
         with:
           bazelisk-cache: true
       - name: Discover fuzz targets
@@ -47,20 +48,28 @@ jobs:
     if: ${{ always() && needs.discover_fuzz_targets.result == 'success' && (github.event_name != 'pull_request' || needs.pr_approval.result == 'success') }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.discover_fuzz_targets.outputs.fuzz_matrix) }}
+      matrix:
+        target: ${{ fromJSON(needs.discover_fuzz_targets.outputs.fuzz_matrix).target }}
+        bazel: ["8.9.0", "9.3.3"]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Select Bazel version
+        run: echo "${{ matrix.bazel }}" > udf-runner-cpp/v2/.bazelversion
+
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang curl
           pipx install poetry
           poetry install --no-interaction --no-ansi --only main
-      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+      - uses: bazel-contrib/setup-bazel@104e3eea9447cdaa4b00d0fb46191a3985d26ab3 # 0.19.1
         with:
           bazelisk-cache: true
       - name: Run bounded fuzzing campaign
@@ -75,6 +84,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: v2-fuzzing-${{ matrix.target }}
+          name: v2-fuzzing-${{ matrix.target }}-bazel-${{ matrix.bazel }}
           path: ${{ runner.temp }}/fuzzing/${{ matrix.target }}
           if-no-files-found: ignore
