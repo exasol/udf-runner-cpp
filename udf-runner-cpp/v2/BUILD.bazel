@@ -933,7 +933,7 @@ cc_fuzz_test(
 
 cc_library(
     name = "exception",
-    srcs = ["assert.cc", "internal/assert_test_support.hpp"],
+    srcs = ["assert.cc"],
     hdrs = [
         "include/exasol/udf/v2/assert.hpp",
         "include/exasol/udf/v2/exception.hpp",
@@ -945,6 +945,7 @@ cc_library(
 
 cc_library(
     name = "assert_test_support",
+    srcs = ["internal/assert_test_support.cpp"],
     testonly = True,
     hdrs = ["internal/assert_test_support.hpp"],
     copts = ["-std=c++23"],

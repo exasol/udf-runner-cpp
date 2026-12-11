@@ -1,23 +1,16 @@
 #include <exasol/udf/v2/assert.hpp>
 
-#include "internal/assert_test_support.hpp"
-
 #include <cstdio>
 #include <sstream>
-#include <utility>
 
 namespace exasol::udf::v2::detail
 {
-namespace
+
+const AssertionTerminator*& active_assertion_terminator()
 {
-
-    const AssertionTerminator*& active_assertion_terminator()
-    {
-        static thread_local const AssertionTerminator* active = nullptr;
-        return active;
-    }
-
-} // namespace
+    static thread_local const AssertionTerminator* active = nullptr;
+    return active;
+}
 
 std::string format_stacktrace_entry(const std::size_t frame_number,
                                     const std::string_view description,
@@ -66,23 +59,12 @@ std::string format_assertion_failure(const Exception& error)
 [[noreturn]] void assertion_failure_with_abort(const char* expression,
                                                const std::source_location location)
 {
-    const AssertionTerminator* active_terminator = active_assertion_terminator();
-    if (active_terminator != nullptr)
+    if (const AssertionTerminator* active_terminator = active_assertion_terminator();
+        active_terminator != nullptr)
     {
         assertion_failure(expression, location, *active_terminator);
     }
     assertion_failure(expression, location);
-}
-
-ScopedAssertionFailureTerminator::ScopedAssertionFailureTerminator(AssertionTerminator terminator)
-    : previous_(active_assertion_terminator()), terminator_(std::move(terminator))
-{
-    active_assertion_terminator() = &terminator_;
-}
-
-ScopedAssertionFailureTerminator::~ScopedAssertionFailureTerminator()
-{
-    active_assertion_terminator() = previous_;
 }
 
 } // namespace exasol::udf::v2::detail

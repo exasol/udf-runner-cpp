@@ -40,7 +40,7 @@
 
 ## Internal
 
-* #174: Kept the assertion test termination override out of the public v2 header
+* #174: Kept the scoped assertion test override out of the public v2 header
 * #150: Added Hedron's Bazel compile commands extractor to v2 and documented
   generating `compile_commands.json`
 * #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.

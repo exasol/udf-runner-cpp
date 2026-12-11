@@ -1,19 +1,11 @@
 #pragma once
 
-#include <cstdlib>
-#include <functional>
-#include <source_location>
+#include <exasol/udf/v2/assert.hpp>
 
 namespace exasol::udf::v2::detail
 {
 
-using AssertionTerminator = std::function<void()>;
-
-// Test support for observing assertion failures without aborting the process.
-[[noreturn]] void assertion_failure(
-    const char* expression,
-    std::source_location location,
-    const AssertionTerminator& terminator = [] { std::abort(); });
+const AssertionTerminator*& active_assertion_terminator();
 
 // Temporarily overrides assertion termination on the current thread for tests.
 class ScopedAssertionFailureTerminator

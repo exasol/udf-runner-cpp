@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <functional>
 #include <source_location>
 #include <string>
 #include <string_view>
@@ -18,6 +20,13 @@ namespace exasol::udf::v2::detail
                                                   const std::uint_least32_t source_line);
 
 [[nodiscard]] std::string format_assertion_failure(const Exception& error);
+
+using AssertionTerminator = std::function<void()>;
+
+[[noreturn]] void assertion_failure(
+    const char* expression,
+    std::source_location location,
+    const AssertionTerminator& terminator = [] { std::abort(); });
 
 [[noreturn]] void assertion_failure_with_abort(const char* expression,
                                                std::source_location location);
