@@ -16,6 +16,7 @@ bazel build --config=asan-libfuzzer \
   //:export_specification_fuzz_test_bin \
   //:import_specification_fuzz_test_bin \
   //:queue_fuzz_test_bin \
+  //:logging_stream_buffer_fuzz_test_bin \
   //:correlation_arrow_types_fuzz_test_bin
 ```
 
@@ -61,6 +62,7 @@ bazel test --config=asan-libfuzzer --test_output=errors \
   //:export_specification_fuzz_test \
   //:import_specification_fuzz_test \
   //:queue_fuzz_test \
+  //:logging_stream_buffer_fuzz_test \
   //:correlation_arrow_types_fuzz_test
 ```
 

@@ -956,10 +956,58 @@ cc_test(
 
 cc_library(
     name = "providers",
-    srcs = ["provider/logging_provider.cpp"],
-    hdrs = ["include/exasol/udf/v2/provider/logging_provider.h"],
+    srcs = [
+        "provider/logging_provider.cpp",
+        "provider/logging_state.cpp",
+        "provider/logging_stream_buffer.cpp",
+    ],
+    hdrs = [
+        "include/exasol/udf/v2/provider/logging_provider.h",
+        "provider/logging_state.hpp",
+        "provider/logging_stream_buffer.hpp",
+    ],
     copts = ["-std=c++23"],
     includes = ["include"],
+    deps = [":moodycamel_queues"],
+)
+
+cc_test(
+    name = "logging_stream_buffer_test",
+    srcs = ["provider/logging_stream_buffer_test.cpp"],
+    copts = ["-std=c++23"],
+    deps = [
+        ":providers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "logging_state_test",
+    srcs = ["provider/logging_state_test.cpp"],
+    copts = ["-std=c++23"],
+    deps = [
+        ":providers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "logging_provider_test",
+    srcs = ["provider/logging_provider_test.cpp"],
+    copts = ["-std=c++23"],
+    deps = [
+        ":providers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_fuzz_test(
+    name = "logging_stream_buffer_fuzz_test",
+    srcs = ["logging_stream_buffer_fuzz_test.cc"],
+    corpus = glob(["fuzz/corpus/logging_stream_buffer/**"]),
+    copts = ["-std=c++23"],
+    deps = [":providers"],
+    tags = ["fuzz-test"],
 )
 
 cc_library(

@@ -37,7 +37,8 @@ jobs:
             //:connection_information_fuzz_test \
             //:export_specification_fuzz_test \
             //:import_specification_fuzz_test \
-            //:queue_fuzz_test
+            //:queue_fuzz_test \
+            //:logging_stream_buffer_fuzz_test
         working-directory: ./udf-runner-cpp/v2
       - name: Run tests
         run: >-

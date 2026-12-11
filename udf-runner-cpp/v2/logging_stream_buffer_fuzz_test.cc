@@ -1,0 +1,105 @@
+#include "provider/logging_stream_buffer.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace
+{
+
+using exasol::udf::v2::provider::logging::LogRecord;
+using exasol::udf::v2::provider::logging::LogRecordSink;
+using exasol::udf::v2::provider::logging::LogSeverity;
+using exasol::udf::v2::provider::logging::QueueStreamBuf;
+
+constexpr std::size_t kMaxInputSize = 4096;
+
+class RecordingLogRecordSink final : public LogRecordSink
+{
+public:
+    [[nodiscard]] bool enqueue(LogRecord record) override
+    {
+        this->records.push_back(std::move(record));
+        return true;
+    }
+
+    std::vector<LogRecord> records;
+};
+
+std::vector<std::string> expected_records(const std::string_view input)
+{
+    std::vector<std::string> records;
+    std::string pending;
+    for (const char character : input)
+    {
+        if (character == '\n')
+        {
+            if (!pending.empty())
+            {
+                records.push_back(std::move(pending));
+                pending.clear();
+            }
+        }
+        else
+        {
+            pending += character;
+        }
+    }
+    if (!pending.empty())
+    {
+        records.push_back(std::move(pending));
+    }
+    return records;
+}
+
+void fuzz_failure()
+{
+    __builtin_trap();
+}
+
+} // namespace
+
+extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* const data, const std::size_t size)
+{
+    if (size == 0 || size > kMaxInputSize)
+    {
+        return 0;
+    }
+
+    const std::string_view payload(reinterpret_cast<const char*>(data + 1), size - 1);
+    RecordingLogRecordSink sink;
+    {
+        QueueStreamBuf buffer(sink, LogSeverity::Debug);
+        std::ostream stream(&buffer);
+        if ((data[0] & 1U) == 0U)
+        {
+            stream.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        }
+        else
+        {
+            for (const char character : payload)
+            {
+                stream.put(character);
+            }
+        }
+    }
+
+    const std::vector<std::string> expected = expected_records(payload);
+    if (sink.records.size() != expected.size())
+    {
+        fuzz_failure();
+    }
+    for (std::size_t index = 0; index < expected.size(); ++index)
+    {
+        if (sink.records[index].severity != LogSeverity::Debug ||
+            sink.records[index].text != expected[index])
+        {
+            fuzz_failure();
+        }
+    }
+    return 0;
+}
