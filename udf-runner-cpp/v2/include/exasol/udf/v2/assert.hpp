@@ -2,8 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
-#include <functional>
 #include <source_location>
 #include <string>
 #include <string_view>
@@ -20,31 +18,6 @@ namespace exasol::udf::v2::detail
                                                   const std::uint_least32_t source_line);
 
 [[nodiscard]] std::string format_assertion_failure(const Exception& error);
-
-using AssertionTerminator = std::function<void()>;
-
-// Keep production termination injectable so tests can replace abort with a throwing callback.
-[[noreturn]] void assertion_failure(
-    const char* expression,
-    std::source_location location,
-    const AssertionTerminator& terminator = [] { std::abort(); });
-
-// Temporarily overrides assertion termination on the current thread so tests can observe
-// assertion failures without aborting the process.
-class ScopedAssertionFailureTerminator
-{
-public:
-    explicit ScopedAssertionFailureTerminator(AssertionTerminator terminator);
-    ~ScopedAssertionFailureTerminator();
-    ScopedAssertionFailureTerminator(const ScopedAssertionFailureTerminator&)            = delete;
-    ScopedAssertionFailureTerminator& operator=(const ScopedAssertionFailureTerminator&) = delete;
-    ScopedAssertionFailureTerminator(ScopedAssertionFailureTerminator&&)                 = delete;
-    ScopedAssertionFailureTerminator& operator=(ScopedAssertionFailureTerminator&&)      = delete;
-
-private:
-    const AssertionTerminator* previous_;
-    AssertionTerminator terminator_;
-};
 
 [[noreturn]] void assertion_failure_with_abort(const char* expression,
                                                std::source_location location);
@@ -94,7 +67,8 @@ inline void assertion_check(const bool condition,
                                                    std::source_location::current());         \
     } while (false)
 #else
-// Keep the argument out of the expansion so it is not evaluated in release builds.
+// Keep the argument out of the expansion so it is not evaluated in release
+// builds.
 #define EXASOL_UDF_ASSERT(condition) \
     do                               \
     {                                \

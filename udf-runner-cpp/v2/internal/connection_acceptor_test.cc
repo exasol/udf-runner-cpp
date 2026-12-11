@@ -1,7 +1,8 @@
+#include "assert_test_support.hpp"
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/caller_thread_socket_connection_acceptor.hpp>
 #include <exasol/udf/v2/internal/connection.hpp>
 #include <exasol/udf/v2/linux_epoll.hpp>
-#include <exasol/udf/v2/assert.hpp>
 #include <recording_logging_provider.hpp>
 
 #include <array>

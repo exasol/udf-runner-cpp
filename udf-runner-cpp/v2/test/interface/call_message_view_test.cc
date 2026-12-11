@@ -1,11 +1,13 @@
 #include "../common/protocol_test_utils.hpp"
+#include <exasol/udf/v2/arrow_bridge/record_batch_access.hpp>
+#include <exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp>
 #include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/call_message_builder_impl.hpp>
 #include <exasol/udf/v2/internal/call_message_view_impl.hpp>
 #include <exasol/udf/v2/internal/data_schema_view_impl.hpp>
 #include <exasol/udf/v2/internal/record_batch_view_impl.hpp>
-#include <exasol/udf/v2/arrow_bridge/record_batch_access.hpp>
-#include <exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp>
+
+#include "../../internal/assert_test_support.hpp"
 
 #include <gtest/gtest.h>
 
@@ -69,8 +71,8 @@ TEST(CallMessageViewTest, ReportsNullDecodedFrameBeforeTerminating)
     EXPECT_THROW((CallMessageViewImpl(nullptr)), AssertionTerminatorSignal);
 }
 
-// ArrowArrayWrapper transfers ownership from the C struct through its rvalue-reference constructor.
-// NOLINTBEGIN(performance-move-const-arg)
+// ArrowArrayWrapper transfers ownership from the C struct through its
+// rvalue-reference constructor. NOLINTBEGIN(performance-move-const-arg)
 TEST(CallMessageViewTest, ImportsAndBuildsOutgoingArrowDataThroughInterface)
 {
     arrow::Int64Builder id_builder;

@@ -1,5 +1,7 @@
 #include <exasol/udf/v2/assert.hpp>
 
+#include "internal/assert_test_support.hpp"
+
 #include <cstdio>
 #include <sstream>
 #include <utility>
@@ -64,9 +66,10 @@ std::string format_assertion_failure(const Exception& error)
 [[noreturn]] void assertion_failure_with_abort(const char* expression,
                                                const std::source_location location)
 {
-    if (active_assertion_terminator() != nullptr)
+    const AssertionTerminator* active_terminator = active_assertion_terminator();
+    if (active_terminator != nullptr)
     {
-        assertion_failure(expression, location, *active_assertion_terminator());
+        assertion_failure(expression, location, *active_terminator);
     }
     assertion_failure(expression, location);
 }

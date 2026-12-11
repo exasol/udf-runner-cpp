@@ -1,6 +1,7 @@
 #include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/context_state.hpp>
 
+#include "../../internal/assert_test_support.hpp"
 #include "../common/interface_mocks.hpp"
 #include "stream_management_test_utils.hpp"
 
@@ -22,6 +23,11 @@ namespace
     {
     };
 
+    [[noreturn]] void throw_assertion_terminator_signal()
+    {
+        throw AssertionTerminatorSignal{};
+    }
+
     using test_support::ForeignCallMessageBuilder;
     using test_support::ForeignControlMessageBuilder;
     using test_support::k_control_stream_id;
@@ -37,14 +43,14 @@ namespace
     TEST(ContextStateTest, RejectsNullBackgroundThread)
     {
         exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-            [] { throw AssertionTerminatorSignal{}; }};
+            throw_assertion_terminator_signal};
         EXPECT_THROW((ContextState(EndpointRole::Client, nullptr)), AssertionTerminatorSignal);
     }
 
     TEST(ContextStateTest, RejectsNullClock)
     {
         exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-            [] { throw AssertionTerminatorSignal{}; }};
+            throw_assertion_terminator_signal};
         EXPECT_THROW((ContextState(EndpointRole::Client,
                                    std::make_unique<testing::NiceMock<MockBackgroundThread>>(),
                                    ContextState::NowFunction{})),
@@ -349,7 +355,7 @@ namespace
         ASSERT_NE(close, nullptr);
         close->close_call();
         exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
-            [] { throw AssertionTerminatorSignal{}; }};
+            throw_assertion_terminator_signal};
 
         EXPECT_THROW(static_cast<void>(
                          state.send_call_message(*opened.value, std::move(close), std::nullopt)),

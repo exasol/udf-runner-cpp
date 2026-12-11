@@ -2,6 +2,8 @@
 #include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/control_message_view_impl.hpp>
 
+#include "../../internal/assert_test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <exception>

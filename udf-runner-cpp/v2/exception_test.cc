@@ -1,14 +1,17 @@
 #include <array>
 #include <cstdlib>
 #include <exception>
+#include <source_location>
 #include <string>
 #include <string_view>
-#include <source_location>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/exception.hpp>
+
+#include "internal/assert_test_support.hpp"
+
 #include <gtest/gtest.h>
 
 namespace
