@@ -1,10 +1,12 @@
 #include <exasol/udf/v2/internal/inbound_message_queue.hpp>
+#include <exasol/udf/v2/test_utils/recording_logging_provider.hpp>
 
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <string>
 #include <thread>
 
 namespace exasol::udf::v2::internal
@@ -12,7 +14,8 @@ namespace exasol::udf::v2::internal
 
 TEST(InboundMessageQueueTest, WaitStagesMessagesAndDequeuePreservesTheirOrder)
 {
-    InboundMessageQueue queue;
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueue queue{logging_provider};
     InboundMessage call_message{std::unique_ptr<interface::CallMessageView>{}};
     InboundMessage control_message{std::unique_ptr<interface::ControlMessageView>{}};
 
@@ -31,7 +34,8 @@ TEST(InboundMessageQueueTest, WaitStagesMessagesAndDequeuePreservesTheirOrder)
 
 TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityAndIsLatched)
 {
-    InboundMessageQueue queue;
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueue queue{logging_provider};
     InboundMessage call_message{std::unique_ptr<interface::CallMessageView>{}};
     ASSERT_TRUE(queue.enqueue(call_message));
     BackgroundThreadResult first_terminal_result{
@@ -47,6 +51,8 @@ TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityAndIsLatched)
     ASSERT_TRUE(result.error.has_value());
     EXPECT_EQ(result.error->code(), "transport");
     EXPECT_EQ(queue.wait_until(std::nullopt).event, Event::ShutdownRequested);
+    EXPECT_NE(logging_provider.messages().find("Ignoring additional terminal result"),
+              std::string::npos);
 
     const auto messages = queue.dequeue_available();
     ASSERT_EQ(messages.size(), 1);
@@ -55,7 +61,8 @@ TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityAndIsLatched)
 
 TEST(InboundMessageQueueTest, TerminalOutcomeWithoutErrorIsLatched)
 {
-    InboundMessageQueue queue;
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueue queue{logging_provider};
     BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested};
     ASSERT_TRUE(queue.enqueue(terminal_result));
 
@@ -67,7 +74,8 @@ TEST(InboundMessageQueueTest, TerminalOutcomeWithoutErrorIsLatched)
 
 TEST(InboundMessageQueueTest, ExpiredDeadlineReturnsDeadlineExpiredWhenEmpty)
 {
-    InboundMessageQueue queue;
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueue queue{logging_provider};
     const auto deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds{1};
 
     EXPECT_EQ(queue.wait_until(deadline).event, Event::DeadlineExpired);
@@ -75,7 +83,8 @@ TEST(InboundMessageQueueTest, ExpiredDeadlineReturnsDeadlineExpiredWhenEmpty)
 
 TEST(InboundMessageQueueTest, FutureDeadlineReturnsDeadlineExpiredWhenQueueRemainsEmpty)
 {
-    InboundMessageQueue queue;
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueue queue{logging_provider};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{1};
 
     EXPECT_EQ(queue.wait_until(deadline).event, Event::DeadlineExpired);
@@ -83,7 +92,8 @@ TEST(InboundMessageQueueTest, FutureDeadlineReturnsDeadlineExpiredWhenQueueRemai
 
 TEST(InboundMessageQueueTest, FutureDeadlineReturnsWhenTerminalOutcomeArrives)
 {
-    InboundMessageQueue queue;
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueue queue{logging_provider};
     std::thread producer([&queue] {
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
         BackgroundThreadResult terminal_result{
@@ -103,7 +113,8 @@ TEST(InboundMessageQueueTest, FutureDeadlineReturnsWhenTerminalOutcomeArrives)
 
 TEST(InboundMessageQueueTest, ExpiredDeadlineStillReturnsAnAlreadyQueuedMessage)
 {
-    InboundMessageQueue queue;
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueue queue{logging_provider};
     InboundMessage message{std::unique_ptr<interface::CallMessageView>{}};
     ASSERT_TRUE(queue.enqueue(message));
 

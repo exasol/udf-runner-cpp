@@ -2,6 +2,7 @@
 
 #include <exasol/udf/v2/blocking_queue.hpp>
 #include <exasol/udf/v2/internal/background_thread_interface.hpp>
+#include <exasol/udf/v2/provider/logging_provider.h>
 
 #include <chrono>
 #include <memory>
@@ -16,7 +17,7 @@ namespace exasol::udf::v2::internal
 class InboundMessageQueue final
 {
 public:
-    InboundMessageQueue()  = default;
+    explicit InboundMessageQueue(provider::logging::LoggingProviderIf& logging_provider);
     ~InboundMessageQueue() = default;
 
     InboundMessageQueue(const InboundMessageQueue&)            = delete;
@@ -45,6 +46,7 @@ private:
     void collect_available();
     [[nodiscard]] BackgroundThreadResult current_result() const;
 
+    provider::logging::LoggingProviderIf& logging_provider_;
     BlockingReaderWriterQueue<QueueEntry> queue_;
     InboundBatch staged_messages_;
     std::optional<BackgroundThreadResult> terminal_result_;

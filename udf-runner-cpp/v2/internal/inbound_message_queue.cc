@@ -1,12 +1,20 @@
 #include <exasol/udf/v2/internal/inbound_message_queue.hpp>
+#include <exasol/udf/v2/utils/log_utils.h>
 
 #include <chrono>
 #include <memory>
+#include <source_location>
 #include <utility>
 #include <variant>
 
 namespace exasol::udf::v2::internal
 {
+
+InboundMessageQueue::InboundMessageQueue(
+    provider::logging::LoggingProviderIf& logging_provider)
+    : logging_provider_(logging_provider)
+{
+}
 
 bool InboundMessageQueue::enqueue(InboundMessage& message)
 {
@@ -75,6 +83,12 @@ void InboundMessageQueue::observe(EntryValue&& entry)
     if (!terminal_result_.has_value())
     {
         terminal_result_.emplace(std::move(result));
+    }
+    else
+    {
+        utils::logging::log_warning(
+            logging_provider_, "Ignoring additional terminal result because one is already latched.",
+            std::source_location::current());
     }
 }
 
