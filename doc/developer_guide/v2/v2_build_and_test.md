@@ -101,8 +101,10 @@ bazel run //:refresh_compile_commands
 ```
 
 Build `//:compile_commands_prerequisites` before refreshing the database.
-It builds the generated protocol header files,
-and the transitive FlatBuffers runtime dependency.
+The compile commands extractor reads compile actions to create the database,
+but those actions alone do not build their outputs. The prerequisite build is
+needed to materialize generated headers and include paths before CLion indexes
+the database.
 
 The file `compile_commands.json` is written to the v2 workspace root.
 The target includes v2 compile actions and filters external dependency actions.

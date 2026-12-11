@@ -16,10 +16,9 @@ refresh_compile_commands(
 # Build these targets before refreshing the compilation database.
 filegroup(
     name = "compile_commands_prerequisites",
-    testonly = True,
     srcs = [
         ":udf_protocol_generated",
-        ":flatbuffers_header_order_test",
+        "@flatbuffers//:runtime_cc",
     ],
 )
 
