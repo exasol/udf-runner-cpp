@@ -1,7 +1,7 @@
 #include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/context_state.hpp>
 
-#include "../../internal/assert_test_support.hpp"
+#include "internal/assert_test_support.hpp"
 #include "../common/interface_mocks.hpp"
 #include "stream_management_test_utils.hpp"
 

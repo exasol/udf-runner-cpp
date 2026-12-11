@@ -7,7 +7,7 @@
 #include <exasol/udf/v2/internal/data_schema_view_impl.hpp>
 #include <exasol/udf/v2/internal/record_batch_view_impl.hpp>
 
-#include "../../internal/assert_test_support.hpp"
+#include "internal/assert_test_support.hpp"
 
 #include <gtest/gtest.h>
 
