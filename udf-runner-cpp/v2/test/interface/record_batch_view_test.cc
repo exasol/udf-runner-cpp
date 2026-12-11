@@ -1,4 +1,3 @@
-#include <exasol/udf/v2/interface/message_view/record_batch_view.hpp>
 #include <exasol/udf/v2/internal/record_batch_view_impl.hpp>
 
 #include <gtest/gtest.h>
@@ -10,59 +9,29 @@
 namespace exasol::udf::v2::internal
 {
 
-using interface::ArrowArrayPtr;
-
+// ArrowArrayWrapper transfers ownership from the C struct through its rvalue-reference constructor.
+// NOLINTBEGIN(performance-move-const-arg)
 TEST(RecordBatchViewTest, TransfersArrayAndReleasesItOnce)
 {
-    int releases        = 0;
-    auto* array         = new ArrowArray{};
-    array->private_data = &releases;
-    array->release      = test::count_array_release;
+    int releases = 0;
+    ArrowArray array{};
+    array.private_data = &releases;
+    array.release      = test::count_array_release;
     {
-        RecordBatchViewImpl view(ArrowArrayPtr(array), true);
+        RecordBatchViewImpl view(interface::ArrowArrayWrapper(std::move(array)), true);
         EXPECT_TRUE(view.is_end_of_group());
         auto transferred = std::move(view).take_array();
-        EXPECT_EQ(transferred.get(), array);
+        EXPECT_EQ(releases, 0);
     }
     EXPECT_EQ(releases, 1);
 }
-
-TEST(RecordBatchViewTest, SupportsMoveOnlyArrowOwner)
-{
-    auto* first  = new ArrowArray{};
-    auto* second = new ArrowArray{};
-    ArrowArrayPtr owner(first);
-    ArrowArrayPtr replacement(second);
-    owner = std::move(replacement);
-    EXPECT_EQ(owner.get(), second);
-}
-
-TEST(RecordBatchViewTest, ReleasesArrayWhenOwnerIsDestroyed)
-{
-    int releases        = 0;
-    auto* array         = new ArrowArray{};
-    array->private_data = &releases;
-    array->release      = test::count_array_release;
-    {
-        ArrowArrayPtr owner(array);
-        ArrowArray* transferred = owner.release();
-        EXPECT_EQ(owner.get(), nullptr);
-        ASSERT_EQ(transferred, array);
-        ArrowArrayPtr transferred_owner(transferred);
-        transferred->release(transferred);
-    }
-    EXPECT_EQ(releases, 1);
-}
+// NOLINTEND(performance-move-const-arg)
 
 TEST(RecordBatchViewTest, SupportsEmptyOwner)
 {
-    auto* released_array = new ArrowArray{};
-    {
-        ArrowArrayPtr owner(released_array);
-        EXPECT_EQ(owner.get(), released_array);
-    }
-    ArrowArrayPtr empty_array;
-    EXPECT_EQ(empty_array.get(), nullptr);
+    RecordBatchViewImpl view(interface::ArrowArrayWrapper{}, false);
+    EXPECT_FALSE(view.is_end_of_group());
+    auto owner = std::move(view).take_array();
 }
 
 } // namespace exasol::udf::v2::internal

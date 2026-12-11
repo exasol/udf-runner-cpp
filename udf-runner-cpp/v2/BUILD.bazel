@@ -3,8 +3,15 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_fuzzing//fuzzing:cc_defs.bzl", "cc_fuzz_test")
+load("@hedron_compile_commands//:refresh_compile_commands.bzl", "refresh_compile_commands")
 
 package(default_visibility = ["//visibility:public"])
+
+refresh_compile_commands(
+    name = "refresh_compile_commands",
+    targets = ["//..."],
+    exclude_external_sources = True,
+)
 
 # Keep this list synchronized with @flatbuffers//:public_headers. The private
 # runtime below needs a separate copy of every public header so its include
@@ -319,11 +326,14 @@ cc_library(
 cc_source_group(
     name = "interface_api",
     srcs = [
+        "arrow_bridge/arrow_array_wrapper.cc",
         "interface/call.cc",
         "interface/context.cc",
         "interface/control_stream.cc",
     ],
     hdrs = [
+        "include/exasol/udf/v2/arrow_bridge/arrow_array_wrapper.hpp",
+        "include/exasol/udf/v2/arrow_bridge/message_buffer_releaser.hpp",
         "include/exasol/udf/v2/interface/call.hpp",
         "include/exasol/udf/v2/interface/context.hpp",
         "include/exasol/udf/v2/interface/arrow_c_data.hpp",
@@ -352,6 +362,27 @@ cc_source_group(
         ":arrow_c_data_interface",
         ":exception",
         ":udf_protocol",
+    ],
+)
+
+cc_library(
+    name = "arrow_bridge",
+    srcs = [
+        "arrow_bridge/arrow_array_access.cc",
+        "include/exasol/udf/v2/arrow_bridge/arrow_array_access.hpp",
+        "arrow_bridge/record_batch_access.cpp",
+        "arrow_bridge/record_batch_wrapper.cc",
+    ],
+    hdrs = [
+        "include/exasol/udf/v2/arrow_bridge/record_batch_access.hpp",
+        "include/exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp",
+    ],
+    copts = ["-std=c++23"],
+    includes = ["include"],
+    deps = [
+        ":arrow_core",
+        ":exception",
+        ":interface_api",
     ],
 )
 

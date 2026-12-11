@@ -1,6 +1,7 @@
 #pragma once
 
 #include <exasol/udf/v2/interface/error_info.hpp>
+#include <exasol/udf/v2/arrow_bridge/arrow_array_wrapper.hpp>
 #include <exasol/udf/v2/interface/arrow_c_data.hpp>
 #include <exasol/udf/v2/interface/message_builder/call_message_builder.hpp>
 #include <exasol/udf/v2/internal/builder_owner_token.hpp>
@@ -44,11 +45,11 @@ private:
 class RecordBatch
 {
 public:
-    RecordBatch(interface::ArrowArrayPtr array, bool is_end_of_group)
+    RecordBatch(interface::ArrowArrayWrapper array, bool is_end_of_group)
         : array_(std::move(array)), is_end_of_group_(is_end_of_group)
     {
     }
-    [[nodiscard]] const interface::ArrowArrayPtr& array() const noexcept
+    [[nodiscard]] const interface::ArrowArrayWrapper& array() const noexcept
     {
         return array_;
     }
@@ -58,7 +59,7 @@ public:
     }
 
 private:
-    interface::ArrowArrayPtr array_;
+    interface::ArrowArrayWrapper array_;
     bool is_end_of_group_;
 };
 
@@ -71,7 +72,7 @@ public:
     void add_payload(std::string_view name, std::string_view value, bool binary);
     void data_schema(interface::ArrowSchemaPtr schema, bool has_group_id, bool has_row_id);
     void reset(std::uint64_t row_id);
-    void record_batch(interface::ArrowArrayPtr array, bool is_end_of_group);
+    void record_batch(interface::ArrowArrayWrapper array, bool is_end_of_group);
     void error(std::string_view code, std::string_view text);
     void close_call();
     void set_open_call(std::string_view name);
@@ -113,7 +114,7 @@ public:
                                                bool has_group_id,
                                                bool has_row_id) override;
     interface::CallMessageBuilder& reset(std::uint64_t row_id) override;
-    interface::CallMessageBuilder& record_batch(interface::ArrowArrayPtr array,
+    interface::CallMessageBuilder& record_batch(interface::ArrowArrayWrapper array,
                                                 bool is_end_of_group) override;
     interface::CallMessageBuilder& error(std::string_view code, std::string_view text) override;
     interface::CallMessageBuilder& close_call() override;
@@ -145,7 +146,7 @@ public:
                                                       bool has_group_id,
                                                       bool has_row_id) override;
     interface::OpeningCallMessageBuilder& reset(std::uint64_t row_id) override;
-    interface::OpeningCallMessageBuilder& record_batch(interface::ArrowArrayPtr array,
+    interface::OpeningCallMessageBuilder& record_batch(interface::ArrowArrayWrapper array,
                                                        bool is_end_of_group) override;
     interface::OpeningCallMessageBuilder& error(std::string_view code,
                                                 std::string_view text) override;
