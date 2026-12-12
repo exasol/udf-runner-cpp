@@ -12,18 +12,20 @@ sequenceDiagram
     User->>Production: transfer WorkerFactory
     Production->>Runner: construct with owned components
     Runner->>Acceptor: configure and listen
-    Acceptor->>Acceptor: accept connection
-    Acceptor->>Pool: enqueue owned Connection
-    Pool->>Factory: create worker for Connection
-    Factory-->>Pool: worker callable
+    Acceptor->>Acceptor: accept owned Connection
+    Acceptor->>Pool: submit Connection
+    Pool->>Factory: create worker execution
+    Factory-->>Pool: worker callable or object
     Pool->>Worker: invoke(connection)
-    Worker->>Manager: create_context(connection)
-    Manager-->>Worker: Context(connection)
-    Worker->>Context: run protocol v2
-    Context-->>Context: close / disconnect / cancel / error
-    Context-->>Worker: return and release connection
-    Worker-->>Pool: invocation complete
+    Worker->>Manager: create(connection)
+    Manager-->>Worker: ready Context(connection)
+    Worker->>Context: run protocol operations
+    Context-->>Worker: close, disconnect, cancellation, or error
+    Worker-->>Pool: invocation completes
 
-    alt queue, worker, or context creation failure
-    Acceptor-->>Acceptor: release Connection exactly once
+    alt queue rejects the connection
+        Acceptor-->>Acceptor: close Connection exactly once
+    else context creation fails
+        Manager-->>Worker: creation error
+        Worker-->>Worker: reclaim Connection exactly once
     end

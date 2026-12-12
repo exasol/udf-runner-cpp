@@ -40,6 +40,7 @@
 
 ## Internal
 
+* #185: Reorganized the v2 runner design into a hierarchical overview and component specifications
 * #174: Kept the scoped assertion test override out of the public v2 header
 * #150: Added Hedron's Bazel compile commands extractor to v2 and documented
   generating `compile_commands.json`

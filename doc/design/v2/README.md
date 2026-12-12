@@ -2,6 +2,8 @@
 
 This directory contains the split protocol design for the new UDF protocol.
 
+The [runner design](runner/README.md) describes the runner-side architecture and its component contracts.
+
 - [protocol/design_draft.md](protocol/design_draft.md) is the umbrella design draft.
 - [protocol/low_level/protocol.md](protocol/low_level/protocol.md) describes the wire-level rules, generic call lifecycle, and control
   stream.
