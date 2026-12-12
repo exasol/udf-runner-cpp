@@ -23,6 +23,12 @@ Inspect the relevant design documents and implementation boundaries before writi
 - Describe interfaces and classes in notation close to the implementation language. For C++, use concise C++ declarations and focused code sketches. For another language, use that language's idioms. Keep declarations, prose, and diagrams consistent; explain any simplification that could mislead the reader.
 - Use Mermaid for diagrams. Keep a standalone diagram's `.mmd` source and matching rendered `.svg` beside the spec.
 
+## Source-control references
+
+- Do not include references to this repository's pull requests or commits in design specs. This includes PR numbers, commit hashes, links to PR or commit pages, and change-history descriptions; it applies to prose, diagrams, and code sketches.
+- External-project PR or commit references are opt-in. If the user supplies an external PR or commit as context without explicitly asking to reference it, ask whether they want it cited. Include it only after the user confirms.
+- Keep design rationale in the design's authoritative decision or concern section. Keep change tracking in the repository's PR, commit history, and changelog.
+
 Describe the intended design as an existing system, using declarative present tense. State observable behavior and settled decisions rather than implementation tasks. Do not include TODO lists, roadmaps, or instructions to future implementers.
 
 Read the resulting design from overview through component and class sections. A reader should be able to follow ownership, interfaces, interactions, and relevant failure or shutdown behavior by following links to each authoritative description.
