@@ -27,9 +27,12 @@ Unless stated otherwise, script, call, and column metadata follow the same lifec
 - the latest received instance replaces the previous instance of the same metadata type or named value; and
 - metadata is not sent during an active call.
 
-`Run` data schemas are call-scoped and are not part of this connection-level metadata lifecycle. The DB sends the
-input `DataSchema` using the low-level schema attribute and sends the runner's output schema as `output_data_schema`
-in the same opening `ControlMessage`.
+Run schemas use the metadata lifecycle with these direction-specific rules. The DB may send an `input_data_schema`
+payload on control stream `0` before calls or between calls so the runner can initialize early; this payload is never
+included in `OpenCall`. The DB sends the authoritative input schema for each Run as the native low-level
+`ControlMessage.data_schema` attribute on that call's stream. This schema is authoritative for the Run and replaces
+the cached input schema. The DB may send `output_data_schema` on control stream `0` before calls or between calls, or
+with `OpenCall`. For both named schema payloads, the latest value applies to subsequent Runs until replaced.
 
 ## Script Metadata
 
@@ -56,9 +59,12 @@ rules.
 
 `Run` does not use a `column_metadata` JSON payload. Its input and output `DataSchema` fields carry Exasol logical
 column metadata in `Field.custom_metadata`; the Arrow `Field.type` independently specifies the physical wire type.
-The output schema is carried in a named `output_data_schema` `BinaryPayload`. Its `value` is a standalone FlatBuffer
-rooted at `DataSchema`, using the existing low-level definition; it is not a serialized `Frame`. The runner validates
-this schema and announces the same `DataSchema` on its output data direction before sending its first batch.
+The named `input_data_schema` and `output_data_schema` payloads use `BinaryPayload`; each `value` is a standalone
+FlatBuffer rooted at `DataSchema`, using the existing low-level definition, not a serialized `Frame`. The DB sends
+`input_data_schema` only before `OpenCall`; `OpenCall` instead carries the authoritative native low-level input
+`ControlMessage.data_schema` on the Run stream. The DB may send `output_data_schema` before `OpenCall` or with it. The
+runner validates the effective output schema and announces it as the native `DataSchema` on its output direction
+before sending its first batch.
 
 Function calls keep the existing `column_metadata` JSON payload, its
 [column_metadata.schema.json](../../../../../udf-runner-cpp/v2/json_schema/column_metadata.schema.json) contract, and
