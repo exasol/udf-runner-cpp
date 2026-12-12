@@ -8,15 +8,18 @@ flowchart LR
         C --> F[ActiveTransmissionFactoryInterface]
         W[WireMessageEncoder] -. implements .-> E
         W -. weak reuse guard .-> V
+        W -->|shared builder owner| B[FlatBufferBuilder]
         P[SocketActiveTransmissionFactory] -. implements .-> F
-        T[ActiveTransmissionInterface]
+        T[ActiveTransmission]
+        T -->|owns four-byte LE prefix| Q[Frame length prefix]
         S --> Z[Stream-0 control FIFO]
         Z --> S
         S <--> A[CallOutboundStateInterface]
         F --> T
         T --> E
-        E --> V[shared EncodedTransmission]
+        E --> V[shared const EncodedTransmission]
         V --> T
+        V -->|private shared owner| B
     end
     L -. borrowed Socket .-> P
     T --> X[Socket]

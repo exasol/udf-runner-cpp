@@ -15,9 +15,9 @@ sequenceDiagram
             G->>F: create(SelectedOutbound, encoder)
             F->>T: construct(SelectedOutbound, encoder)
             T->>E: encode(SelectedOutbound)
-            E-->>T: shared_ptr<EncodedTransmission>
+            E-->>T: shared_ptr<const EncodedTransmission>
             F-->>G: ActiveTransmissionInterface
-            Note over T,E: ActiveTransmission retains the shared pointer while writes are pending
+            Note over T,E: ActiveTransmission derives the four-byte little-endian prefix once and retains the immutable result and builder
             G->>T: continue_write()
             alt transmission complete
                 T-->>G: Complete
