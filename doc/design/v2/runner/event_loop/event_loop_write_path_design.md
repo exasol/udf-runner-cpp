@@ -38,7 +38,7 @@ and optional transmission; each child contract is defined in its class subsectio
 | [`SocketActiveTransmissionFactory`](#class-socketactivetransmissionfactory) | Creates socket-bound transmissions | Borrowed socket reference |
 | [`ActiveTransmissionInterface`](#class-activetransmissioninterface) | Reports complete or would-block and throws other socket failures | Transmission and progress state |
 | [`ActiveTransmission`](#class-activetransmission) | Encodes one selected message and tracks partial writes | Const encoded owner, frame-length prefix, and segment progress |
-| [`EncodedTransmission`](#class-encodedtransmission) | Provides immutable frame and inline-buffer views | Private shared builder owner, inline-buffer wrappers, and spans |
+| [`EncodedTransmission`](#class-encodedtransmission) | Provides immutable frame and inline-buffer views | Private shared builder owner, optional batch owner, and spans |
 
 ### Sender and transmission structure
 The component diagram shows the sender's selection and encoding boundaries, the shared builder owner
@@ -186,7 +186,7 @@ not retried.
 
 ##### Sender verification
 Sender tests verify would-block retention and resumption, no next selection before completion,
-null-factory terminal failure, and retention of encoded frame views and inline-buffer owners;
+null-factory terminal failure, and retention of encoded frame views and their batch owner;
 encoder tests cover reuse after owner release and the live-owner assertion.
 
 ### Class: OutboundMessageSelectorInterface
@@ -367,9 +367,10 @@ owner of the builder backing its serialized-frame view.
 std::shared_ptr<const EncodedTransmission> WireMessageEncoder::encode(SelectedOutbound&& message) {
     EXASOL_UDF_ASSERT_ALWAYS(last_encoded_transmission_.expired());
     frame_builder_->Clear();
-    /* Build the frame and inline-buffer views using *frame_builder_. */
+    /* Build the frame using *frame_builder_; move the selected batch into
+       inline_buffer_owner and derive all inline-buffer views from that batch. */
     auto encoded = std::make_shared<EncodedTransmission>(
-        frame_builder_, std::move(inline_buffer_owners), std::move(inline_buffers));
+        frame_builder_, std::move(inline_buffer_owner), std::move(inline_buffers));
     last_encoded_transmission_ = encoded;
     return encoded;
 }
@@ -568,7 +569,7 @@ Non-would-block socket errors throw to EventLoop's outbound error boundary.
 
 ##### Active transmission verification
 Active-transmission tests verify one encode per construction and retention of the const encoded owner,
-derived frame view, and inline-buffer owners while writes are pending.
+derived frame view, and optional batch owner while writes are pending.
 
 ### Class: ActiveTransmission
 
@@ -582,7 +583,8 @@ and inline buffers in order.
 
 ##### Encoded view lifetime
 The transmission retains the [EncodedTransmission](#class-encodedtransmission), which owns the
-inline-buffer owners and a private shared builder owner for its serialized-frame view.
+optional record-batch wrapper backing all inline-buffer spans and a private shared builder owner for
+its serialized-frame view.
 
 #### Structure
 
@@ -640,8 +642,9 @@ The transmission writes its prefix, `encoded_->serialized_frame()`, and
 #### Cross-cutting concepts and decisions
 
 ##### Inline-buffer ownership
-The const encoded result owns inline-buffer owners while its read-only spans refer to those owners;
-its serialized-frame accessor derives a read-only span from the buffer retained by its private shared
+The const encoded result retains one optional `RecordBatchWrapper` for all inline-buffer spans while
+its read-only span vector describes each buffer; control-only results have no batch owner. Its
+serialized-frame accessor derives a read-only span from the buffer retained by its private shared
 builder owner.
 
 #### Quality and risks
@@ -672,9 +675,9 @@ defines the following inline-buffer bytes.
 #### Structure
 
 ##### Transmission data
-The value owns inline-buffer wrappers and the builder's shared lifetime. Its read-only accessors
-expose spans backed by those owners and the builder's serialized bytes; it stores neither a frame span
-nor the wire prefix.
+The value owns one optional record-batch wrapper and the builder's shared lifetime. Its read-only
+accessor exposes the inline-buffer spans backed by that wrapper, and the serialized-frame accessor
+derives the builder's bytes; it stores neither a frame span nor the wire prefix.
 
 ```mermaid
 classDiagram
@@ -682,8 +685,9 @@ classDiagram
     class FlatBufferBuilder
     class EncodedTransmission {
         -shared_ptr~FlatBufferBuilder~ frame_builder_owner_
+        -optional~RecordBatchWrapper~ inline_buffer_owner_
     }
-    EncodedTransmission *-- RecordBatchWrapper
+    EncodedTransmission "1" *-- "0..1" RecordBatchWrapper : inline buffer owner
     EncodedTransmission o-- FlatBufferBuilder : private shared owner
     EncodedTransmission ..> FlatBufferBuilder : serialized frame view
 ```
@@ -691,19 +695,19 @@ classDiagram
 #### Interfaces
 
 ##### Encoded result declaration
-The constructor accepts the builder owner, inline-buffer owners, and corresponding views. Every member
-is private; consumers can read the serialized frame and inline buffers through const accessors but
-cannot mutate the result or inspect/retrieve its owners.
+The constructor accepts the builder owner, an optional record-batch wrapper, and the corresponding
+inline-buffer views. The wrapper retains all backing memory for those views; control-only results use
+`std::nullopt`. Every member is private, and consumers cannot inspect or retrieve either owner.
 
 ```cpp
 class EncodedTransmission {
 public:
     EncodedTransmission(
         std::shared_ptr<flatbuffers::FlatBufferBuilder> frame_builder_owner,
-        std::vector<RecordBatchWrapper> inline_buffer_owners,
+        std::optional<RecordBatchWrapper> inline_buffer_owner,
         std::vector<std::span<const std::byte>> inline_buffers)
         : frame_builder_owner_(std::move(frame_builder_owner)),
-          inline_buffer_owners_(std::move(inline_buffer_owners)),
+          inline_buffer_owner_(std::move(inline_buffer_owner)),
           inline_buffers_(std::move(inline_buffers)) {}
 
     [[nodiscard]] std::span<const std::byte> serialized_frame() const {
@@ -716,7 +720,7 @@ public:
 
 private:
     std::shared_ptr<flatbuffers::FlatBufferBuilder> frame_builder_owner_;
-    std::vector<RecordBatchWrapper> inline_buffer_owners_;
+    std::optional<RecordBatchWrapper> inline_buffer_owner_;
     std::vector<std::span<const std::byte>> inline_buffers_;
 };
 ```
@@ -730,15 +734,15 @@ order.
 #### Cross-cutting concepts and decisions
 
 ##### Owner and view alignment
-Inline-buffer spans are backed by the private `inline_buffer_owners_`, and the serialized-frame view
-is derived from `frame_builder_owner_`. The encoder's weak reference prevents reuse while the result
-is live.
+Inline-buffer spans are backed by the private optional `inline_buffer_owner_`, and the serialized-frame
+view is derived from `frame_builder_owner_`. The encoder's weak reference prevents reuse while the
+result is live.
 
 #### Quality and risks
 
 ##### Shared lifetime guard
-The immutable shared result keeps the builder and inline-buffer owners alive until the last owner is
-destroyed; the encoder's weak reference prevents builder reuse until that same point.
+The immutable shared result keeps the builder and optional record-batch wrapper alive until the last
+owner is destroyed; the encoder's weak reference prevents builder reuse until that same point.
 
 ## Interfaces
 
