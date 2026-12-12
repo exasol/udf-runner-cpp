@@ -322,8 +322,7 @@ when credit arrives, B's next slice becomes selectable.
 #### Cross-cutting concepts and decisions
 
 ##### Batch sizing and ownership
-The send queue computes row sizes when selecting slices as assumed in
-[PR #130](https://github.com/exasol/udf-runner-cpp/pull/130) , and `ArrowArrayWrapper` and
+The send queue computes row sizes when selecting slices, and `ArrowArrayWrapper` and
 `RecordBatchWrapper` retain their releasers through queueing, encoding, and partial writes.
 
 #### Quality and risks

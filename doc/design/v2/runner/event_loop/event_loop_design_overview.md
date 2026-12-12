@@ -8,23 +8,16 @@ runner beneath the [background-thread contract](../background_thread_design.md) 
 readiness waits, and `EventLoop` owns transport progress for one connection.
 
 ### Dependency baseline
-The integration baseline is [PR #130](https://github.com/exasol/udf-runner-cpp/pull/130) at
-`ecdd6e0` , including review comments through November 30, 2026, and
-[PR #147](https://github.com/exasol/udf-runner-cpp/pull/147) at `5b487d7` ; the existing
-implementation and those dependency changes do not yet provide every interface shown here.
+The implementation does not yet provide every interface specified here.
 
 ### Record-batch input
 Context sends unsliced record batches with the total serialized buffer size and consumed admission
-budget, while `RecordBatchSendQueue` computes row sizes when selecting slices, as agreed in the
-[row-sizing review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740417035) and
-[unsliced-input review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740648156) .
+budget, while `RecordBatchSendQueue` computes row sizes when selecting slices.
 
 ### Batch wrapper ownership
-Batch ownership crosses the queue through `ArrowArrayWrapper` and then through `RecordBatchWrapper`
-; both retain `MessageBufferReleaser` for their owned buffers, as agreed in the
-[wrapper review](https://github.com/exasol/udf-runner-cpp/pull/130#discussion_r4740365757) and PR
-#147 review, while conversions remain free functions in the Arrow bridge and the core API exposes no
-Arrow C++ symbols.
+Batch ownership crosses the queue through `ArrowArrayWrapper` and then through
+`RecordBatchWrapper`; both retain `MessageBufferReleaser` for their owned buffers. Conversions remain
+free functions in the Arrow bridge, and the core API exposes no Arrow C++ symbols.
 
 ## Constraints and strategy
 
