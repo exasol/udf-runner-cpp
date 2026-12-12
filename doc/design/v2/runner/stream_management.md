@@ -296,12 +296,6 @@ class BackgroundThreadInterface {
     +dequeue_inbound_messages()
     +request_shutdown()
 }
-class BackgroundThreadImpl {
-    -OutboundQueue outbound_queue_
-    -InboundQueue inbound_queue_
-    -IoThread io_thread_
-    -ConnectionTransport transport_
-}
 class OutboundMessage
 class InboundMessage
 class DispatchResult {
@@ -324,10 +318,9 @@ ContextState --> StreamRegistry : initializes with role
 ContextImpl *-- ControlStreamImpl : exposes stream 0
 ContextState --> BackgroundThreadInterface : owns
 ContextState ..> CallImpl : creates handles
-CallImpl ..> ContextState : weak reference; delegates using stream ID
-ControlStreamImpl ..> ContextState : weak reference; delegates using ID 0
+    CallImpl ..> ContextState : weak reference, delegates using stream ID
+    ControlStreamImpl ..> ContextState : weak reference, delegates using ID 0
 StreamRegistry *-- "0..*" CallState : tracks active and unaccepted calls
-BackgroundThreadImpl ..|> BackgroundThreadInterface
 BackgroundThreadInterface ..> OutboundMessage : accepts
 BackgroundThreadInterface ..> InboundMessage : returns
 StreamRegistry ..> DispatchResult : reports
@@ -404,8 +397,8 @@ termination cleans up all calls. After a peer close, a still-live call handle
 resolves to `PeerClosed`; after context shutdown or destruction, locking its
 weak state fails or finds a closed state and returns `ContextClosed`. Handles
 therefore may outlive the context as inert objects without extending the
-connection lifetime. `BackgroundThreadImpl` is the production adapter; tests
-can provide another implementation of `BackgroundThreadInterface`.
+connection lifetime. Tests can provide an implementation of
+`BackgroundThreadInterface` without changing stream ownership or routing.
 
 Reserve a local ID before creating the opening builder. Once reserved, the ID
 and local high-water mark stay consumed even if builder creation or enqueueing

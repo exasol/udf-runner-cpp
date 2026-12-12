@@ -3,6 +3,6 @@ flowchart LR
     Receiver -->|complete typed message| Loop[EventLoop validation and dispatch]
     Receiver -->|per-message reader| Incremental[IncrementalReceiver]
     Incremental --> Decoder[WireMessageDecoder]
-    Loop -->|verified inbound entry| Queue[InboundQueue]
+    Loop -->|verified inbound entry| Queue[InboundMessageQueueInterface]
     Queue -->|message or terminal result| Context[Context]
     Loop -->|call registration, credit, retirement| Sender[OutboundMessageSender]

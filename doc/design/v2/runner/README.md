@@ -29,10 +29,8 @@ Arrow C Data Interface.
   the initial dedicated-thread implementation of `BackgroundThreadInterface`.
 - [background_thread_event_loop_interaction.md](background_thread_event_loop_interaction.md) traces how
   `BackgroundThreadImpl` schedules and delegates work to `EventLoop`.
-- [waitable_blocking_queue_design.md](waitable_blocking_queue_design.md) defines the blocking inbound queue wrapper and
-  its wait-and-drain contract.
-- [inbound_queue_design.md](inbound_queue_design.md) defines inbound message draining, terminal-result handling, and
-  producer/consumer ownership.
+- [inbound_queue_design.md](inbound_queue_design.md) defines the inbound queue interface, implementation, message
+  draining, terminal-result handling, and producer/consumer ownership.
 - [event_loop_design_overview.md](event_loop/event_loop_design_overview.md) specifies shared EventLoop components, readiness,
   and dispatch ordering.
 - [event_loop_write_path_design.md](event_loop/event_loop_write_path_design.md) specifies outbound admission, sender coordination,

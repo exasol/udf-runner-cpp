@@ -4,8 +4,8 @@ flowchart LR
     OutboundQueue --> Loop
     Loop --> Socket[Nonblocking socket]
     Socket -->|inbound bytes| Loop
-    Loop --> InboundQueue[InboundQueue]
-    InboundQueue -->|messages and results| Context
+    Loop --> InboundMessageQueue[InboundMessageQueueInterface]
+    InboundMessageQueue -->|messages and results| Context
     Loop --> Sender[OutboundMessageSender]
     Sender --> Selector[Outbound selector]
     Loop --> Receiver[InboundMessageReceiver]

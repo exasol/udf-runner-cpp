@@ -5,7 +5,7 @@ sequenceDiagram
     participant B as BackgroundThreadImpl
     participant E as EventLoop
     participant O as Outbound Queue / eventfd
-    participant I as InboundQueue
+    participant I as InboundMessageQueueInterface
 
     CM->>B: construct with EventLoop and LinuxEpoll
     CM->>B: start after loop and queue setup
@@ -32,7 +32,7 @@ sequenceDiagram
             B-->>C: background wait returns
             C->>B: dequeue_inbound_messages()
             B->>E: delegate dequeue
-            E->>I: dequeue_messages()
+            E->>I: dequeue_available()
             I-->>E: InboundBatch (latch any terminal entry)
             C-->>W: wait_until() returns after dispatch
         else terminal result is observed

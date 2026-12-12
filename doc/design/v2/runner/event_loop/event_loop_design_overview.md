@@ -44,8 +44,7 @@ specs describe those components' child classes.
 | `OutboundMessageSelector` | Schedules stream-0 controls and per-call messages | [Selector](event_loop_outbound_selector_design.md#class-outboundmessageselector) |
 | `InboundMessageReceiver` | Retains a message reader across socket backpressure | [Read path](event_loop_read_path_design.md#class-inboundmessagereceiver) |
 | `IncrementalReceiver` | Coordinates frame and inline-buffer reading for one message | [Incremental receiver](event_loop_incremental_receiver_design.md#class-incrementalreceiver) |
-| `InboundQueue` | Carries inbound messages and terminal results to Context | [Inbound queue](../inbound_queue_design.md#class-inboundqueue) |
-| `WaitableBlockingQueue` | Provides wait-then-drain storage for inbound entries | [Queue wrapper](../waitable_blocking_queue_design.md#class-waitableblockingqueue) |
+| `InboundMessageQueueInterface` | Carries inbound messages and terminal results to Context | [Inbound queue](../inbound_queue_design.md#class-inboundmessagequeueinterface) |
 
 ### EventLoop system structure
 The diagram shows the scheduler and Context boundaries, EventLoop-owned transport components, and
@@ -83,13 +82,13 @@ classDiagram
     class EventLoop
     class Socket
     class OutboundQueue
-    class InboundQueue
+    class InboundMessageQueueInterface
     class OutboundMessageSender
     class InboundMessageReceiver
     class AllocatorPool
     EventLoop *-- Socket
     EventLoop *-- OutboundQueue
-    EventLoop *-- InboundQueue
+    EventLoop *-- InboundMessageQueueInterface
     EventLoop *-- OutboundMessageSender
     EventLoop *-- InboundMessageReceiver
     InboundMessageReceiver ..> AllocatorPool : borrowed
@@ -98,16 +97,16 @@ classDiagram
 #### Interfaces
 
 ##### EventLoop C++ contract
-The public operations delegate inbound waiting and draining to `InboundQueue` , while readiness
-operations expose the scheduler contract and the constructor transfers ownership of the socket and
-transport components.
+The public operations delegate inbound waiting and draining to
+`InboundMessageQueueInterface`, while readiness operations expose the scheduler contract and the
+constructor transfers ownership of the socket, transport components, and inbound queue interface.
 
 ```cpp
 class EventLoop final : public EventLoopInterface {
 public:
     EventLoop(socket::Socket socket,
               WaitableQueue<SpscQueue<OutboundMessage>> outbound_queue,
-              InboundQueue inbound_queue,
+              std::unique_ptr<InboundMessageQueueInterface> inbound_message_queue,
               OutboundMessageSender outbound_sender,
               InboundMessageReceiver inbound_receiver);
 
@@ -124,7 +123,7 @@ public:
 private:
     socket::Socket socket_;
     WaitableQueue<SpscQueue<OutboundMessage>> outbound_queue_;
-    InboundQueue inbound_queue_;
+    std::unique_ptr<InboundMessageQueueInterface> inbound_message_queue_;
     InboundMessageReceiver inbound_receiver_;
     OutboundMessageSender outbound_sender_;
     std::optional<ErrorInfo> first_terminal_error_; // Scheduler thread only.
@@ -134,9 +133,9 @@ private:
 ```
 
 ##### Inbound queue delegation
-`wait_until()` and `dequeue_inbound_messages()` use the
-[InboundQueue wait and drain contract](../inbound_queue_design.md#wait-result-classification) ,
-which owns inbound-entry classification and the Context-thread-only terminal-result latch.
+`wait_until()` and `dequeue_inbound_messages()` delegate to
+`InboundMessageQueueInterface`, whose [wait and drain contract](../inbound_queue_design.md#wait-result-classification)
+owns inbound-entry classification and the Context-thread-only terminal-result latch.
 
 #### Behavior
 
@@ -213,14 +212,13 @@ the allocator pool remains alive until loop execution ends.
 | `InboundMessageReceiver` | Loop; scheduler thread only |
 | `OutboundMessageSender` | Loop; scheduler thread only |
 | Outbound waitable SPSC queue | Context produces; scheduler consumes |
-| `InboundQueue` | Loop owns it; scheduler publishes; Context waits and drains; terminal-result latch is Context-thread-only |
+| `InboundMessageQueueInterface` | Loop owns it; scheduler publishes; Context waits and drains; terminal-result latch is Context-thread-only |
 | Allocator pool | Context owns it and keeps it alive until loop execution has ended |
 
 ##### Context facade
-`BackgroundThreadImpl` forwards Context-facing calls through the same `InboundQueue` contract used
-by direct thread-pool access to `EventLoop` ; the
-[WaitableBlockingQueue interface](../waitable_blocking_queue_design.md#wait-dequeue-and-drain-contract)
-specifies the underlying staged-entry behavior.
+`BackgroundThreadImpl` forwards Context-facing calls through the same
+`InboundMessageQueueInterface` contract used by direct thread-pool access to `EventLoop`; the
+implementation owns staging and terminal-result behavior.
 
 ##### Stream transport state
 The sender owns per-call outbound transport state, and EventLoop owns inbound schema state; Context

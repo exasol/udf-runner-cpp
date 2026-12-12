@@ -1,5 +1,6 @@
 flowchart LR
-    Scheduler[EventLoop scheduler] -->|verified messages or terminal result| Entries[InboundQueue FIFO]
-    Entries -->|wait and drain| Context[Context]
-    Context -->|terminal result observed| Latch[Context-thread terminal latch]
-    Latch -->|returned by later waits| Context
+    Scheduler[EventLoop scheduler] -->|enqueue messages or terminal result| Interface[InboundMessageQueueInterface]
+    Context[Context] -->|wait and drain| Interface
+    Interface -.implemented by.-> Queue[InboundMessageQueue]
+    Queue --> Entries[BlockingReaderWriterQueue]
+    Queue -->|staged messages and latched terminal result| Context
