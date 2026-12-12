@@ -4,10 +4,10 @@ sequenceDiagram
 
     Note over DB,UDFRunner: Run call opened by DB with flow-controlled bidirectional data exchange
 
-    DB->>UDFRunner: CallOpen(Run) + Payloads(call_metadata) + DataSchema(group ID, row ID) + first input RecordBatch
+    DB->>UDFRunner: Open Run with call_metadata, output_data_schema, input DataSchema, and first input RecordBatch
     UDFRunner-->>DB: next_send_budget_in_bytes
     DB-->>UDFRunner: RecordBatch(group ID, row ID, input rows starting at n, is_end_of_group=true)
-    UDFRunner-->>DB: DataSchema(group ID, row ID) + first output RecordBatch
+    UDFRunner-->>DB: Output DataSchema reannounces output_data_schema, then first output RecordBatch
     DB->>UDFRunner: next_send_budget_in_bytes
     UDFRunner-->>DB: RecordBatch(group ID, row ID, output rows starting at m, is_end_of_group=true)
     DB->>UDFRunner: CallClose(Run)

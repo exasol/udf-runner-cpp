@@ -1,25 +1,34 @@
 # UDF Protocol v2: High-Level Exasol-to-Arrow Type Mapping
 
-This document is the normative high-level type-conversion contract for v2 data-stream column schemas. The protocol uses a
-self-owned subset of Arrow's schema model in `udf_protocol.fbs`; it does not import Arrow's FlatBuffers schema.
-`Field.custom_metadata` carries only conversion-specific extension annotations as string key/value pairs.
-The high-level column definition in `call_metadata` supplies the Exasol type family and all declared type parameters;
-this document defines the corresponding Arrow storage representation and conversion-specific metadata.
+This document defines the high-level Exasol logical type metadata and the default Exasol-to-Arrow mappings for v2 data
+streams. The protocol uses a self-owned subset of Arrow's schema model in `udf_protocol.fbs`; it does not import Arrow's
+FlatBuffers schema. `Field.custom_metadata` carries Arrow extension annotations and Exasol logical column metadata as
+string key/value pairs.
 
-The conversion is performed from the declared Exasol column type, never from values observed in a batch. A field's
-`nullable` flag is preserved independently of its physical type. A conversion that is not defined here fails schema
-conversion with a descriptive error.
+The DB selects the physical Arrow type in `Field.type` and performs conversion between that representation and the
+Exasol logical type. The mappings below are defaults; the DB may choose another representation. The runner must use
+the supplied schema and may reject a logical/physical type pair it does not support before sending output. A field's
+`nullable` flag is independent of its physical type.
 
 In the field metadata examples, `nullable` is the Arrow field nullability flag: `true` permits null values and `false`
 states that the field must not contain nulls. It is independent of the selected physical storage type.
 
 The [mapping diagram](type_mapping.svg) summarizes the decision paths below.
 
-## Official Exasol type mappings
+## Default Exasol type mappings
 
-`type` in v2 payload metadata identifies one of Exasol's official type families. `type_name` is the canonical,
-complete SQL declaration, including parameters. Arrow types in the table are physical protocol representations, not
-alternate Exasol type names.
+`exasol:type` identifies one of Exasol's official type families. `exasol:type_name` is the canonical, complete SQL
+declaration, including parameters. The Arrow type in `Field.type` identifies the physical protocol representation;
+the table shows the default DB selection, not a required type mapping.
+
+For each Exasol column in an input or output direction, the DB attaches its logical metadata to the corresponding
+`DataSchema` field. `Field.name` carries the column name. Use `exasol:type` and `exasol:type_name` for the required
+logical type and full declaration. When applicable, use `exasol:size`, `exasol:size_unit`, `exasol:precision`, `exasol:scale`,
+`exasol:fractional_second_precision`, `exasol:character_set`, and `exasol:srid`. Values are UTF-8 strings; numeric
+values use decimal notation and enum values use the existing canonical tokens. Omit parameters that do not apply to
+the logical type. `exasol:max_value_size_bytes` continues to carry the maximum byte length of a binary or string value.
+Correlation fields identified by `DataSchema.has_group_id` and `has_row_id` are not Exasol output columns and do not
+carry these logical column keys.
 
 | Exasol type family | Arrow-compatible representation | Contract |
 | --- | --- | --- |
@@ -36,10 +45,10 @@ alternate Exasol type names.
 | `INTERVAL YEAR TO MONTH` | Signed `Int32` or `Int64` total-month count + `exasol.interval.year_month` | Use Int32 for precisions 1–8 and Int64 for precision 9. |
 | `INTERVAL DAY TO SECOND` | `Interval(MonthDayNano)` | Encode zero months, signed days, and nanoseconds. |
 
-The column properties and their API meaning are defined by the [Call Metadata contract](payloads.md#call-metadata).
+The logical column properties and their API meaning are defined by the [payload contract](payloads.md#call-metadata).
 
 The official Exasol documentation defines each type's SQL syntax, aliases, parameter limits, and default values. This
-document defines only the base type-family to Arrow mapping and the conversion-critical parameter handling. See the
+document defines the default type-family to Arrow mappings and conversion-critical logical parameters. See the
 [Exasol data type overview](https://docs.exasol.com/db/latest/sql_references/data_types/datatypesoverview.htm) and
 [Exasol data type details](https://docs.exasol.com/db/latest/sql_references/data_types/datatypedetails.htm) for the
 complete SQL type definitions.
@@ -52,7 +61,7 @@ replacements are `DOUBLE PRECISION`, `DECIMAL`, `TIMESTAMP` or `TIMESTAMP WITH L
 `VARCHAR`. `INT32` and `INT64` may still appear as Arrow physical storage choices for other mappings; they are not
 the canonical representation of SQL `DECIMAL`. `UNSUPPORTED` is a conversion failure, never a type.
 
-## Concrete Exasol SQL mappings
+## Default Exasol SQL mappings
 
 ### Numeric values
 
@@ -84,8 +93,8 @@ data as bytes. An empty Exasol string is `NULL` and therefore follows the nullab
 
 - `DATE` maps to `Date(Day)`.
 - `TIMESTAMP(p)` maps to `Timestamp(unit, "")`; the declared fractional precision selects the unit.
-- Timestamp unit selection is: `p = 0` seconds; `1 <= p <= 3` milliseconds; `4 <= p <= 6` microseconds; and
-  `7 <= p <= 9` nanoseconds.
+- The DB's default timestamp unit selection is: `p = 0` seconds; `1 <= p <= 3` milliseconds; `4 <= p <= 6`
+  microseconds; and `7 <= p <= 9` nanoseconds.
 - `TIMESTAMP(p) WITH LOCAL TIME ZONE` is normalized to UTC using the session time zone and maps to
   `Timestamp(unit, "UTC")`.
 
@@ -94,6 +103,23 @@ representation. Exasol internally stores these values normalized to UTC, while i
 the session time zone. Timestamp precision is preserved by the unit selection. The Arrow timestamp unit is explicit
 and its timezone is optional. See [Exasol data type details](https://docs.exasol.com/db/latest/sql_references/data_types/datatypedetails.htm)
 and [the Arrow columnar format](https://arrow.apache.org/docs/format/Columnar.html).
+
+Example field pairing Exasol `TIMESTAMP(9)` metadata with its DB-selected Arrow representation:
+
+```text
+Field {
+  name: "EVENT_TS",
+  type: Timestamp(Nanosecond, ""),
+  custom_metadata: [
+    ("exasol:type", "TIMESTAMP"),
+    ("exasol:type_name", "TIMESTAMP(9)"),
+    ("exasol:precision", "9")
+  ]
+}
+```
+
+If the DB selects another supported Arrow representation for this logical type, it changes `Field.type` while keeping
+the Exasol metadata. The DB performs the conversion; the runner may reject a representation it does not support.
 
 Example UTC timestamp field:
 
@@ -184,16 +210,20 @@ properties. The official Exasol documentation defines the valid precision ranges
 See the authoritative [Exasol data type overview](https://docs.exasol.com/db/latest/sql_references/data_types/datatypesoverview.htm)
 and [data type details](https://docs.exasol.com/db/latest/sql_references/data_types/datatypedetails.htm).
 
-## Unsupported declarations and future extensions
+## Unsupported logical/physical pairs and future extensions
 
-The following are unsupported in this version and must terminate schema conversion with a descriptive error:
+An Exasol logical type outside the metadata contract is unsupported. For a represented logical type, the DB may select
+an alternate Arrow representation only when it can convert to and from it. The runner validates the supplied pair and
+may reject an unsupported physical representation with a descriptive call error before producing output.
 
-- any Exasol type not represented by the current v2 schema;
+The following logical declarations or encodings remain unsupported in this version:
+
+- any Exasol type not represented by the current metadata contract;
 - geometry encodings other than the defined WKB representation; and
 - hash declarations with invalid or non-byte-aligned widths.
 
 Unsupported declarations must not fall back to `Utf8` or generic `Binary` unless a future mapping explicitly defines the
-required extension metadata. Future mappings may add Arrow interval types, native GeoArrow layouts such as
+required metadata. Future defaults may use Arrow interval types, native GeoArrow layouts such as
 `geoarrow.point` or `geoarrow.polygon`, and additional Exasol-specific extension types.
 
 ## Round-trip classification
@@ -201,8 +231,8 @@ required extension metadata. Future mappings may add Arrow interval types, nativ
 | Mapping | Classification | Reason |
 | --- | --- | --- |
 | `DOUBLE PRECISION`, `DATE`, `CHAR(n)`, `VARCHAR(n)`, `BOOLEAN` | Value-preserving | The Arrow representation preserves the values and declared metadata; `CHAR` padding is not transported separately. |
-| `DECIMAL` | Parameter- and value-preserving | The smallest Decimal32/64/128 width is selected from declared precision and scale. |
-| `TIMESTAMP(p)` | Precision- and value-preserving | The smallest sufficient Arrow unit is selected. |
+| `DECIMAL` | Parameter- and value-preserving | The DB default selects the smallest Decimal32/64/128 width from declared precision and scale. |
+| `TIMESTAMP(p)` | Precision- and value-preserving | The DB default selects the smallest Arrow unit preserving declared precision. |
 | `TIMESTAMP ... WITH LOCAL TIME ZONE` | Value-preserving after UTC normalization | Original session-local representation is not preserved. |
 | `HASHTYPE` | Byte-for-byte and width-preserving | Raw bytes and declared width are transported. |
 | `GEOMETRY` | Geometry-value preserving, representation-normalized | WKT/engine representation becomes canonical WKB; SRID metadata is retained. |

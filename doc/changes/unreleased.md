@@ -7,6 +7,7 @@
 
 ## Features / Enhancements
 
+ - #184: Specify Exasol logical metadata alongside DB-selected Arrow schemas for Run calls
  - #183: Specify frame-only record-batch value-size validation using maximum per-value Arrow field metadata
  - #148: Specified the background-thread event loop and scheduler-facing C++ interfaces, per-Context allocator pools,
    message-buffer release ownership, waitable-queue notification, and dedicated-thread ownership

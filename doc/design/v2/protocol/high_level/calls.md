@@ -53,7 +53,11 @@ are ignored. Calls that have no result payload may still close normally.
 ### `Run`
 
 - opened by `DB`
-- uses `call_metadata` and `column_metadata`, sent before any call, between calls, or with the opening message
+- uses `call_metadata` and a call-specific `output_data_schema` payload in the opening message; it does not use the
+  `column_metadata` JSON payload
+- receives the DB-to-runner input `DataSchema`, whose fields carry both Arrow physical types and Exasol logical metadata
+- receives the runner output `DataSchema` as `output_data_schema`; the runner validates it and repeats it in its own
+  output direction's low-level schema announcement before sending a batch
 - may carry the first input batch together with the opening message
 - may stay active while nested calls such as `get_script` or `get_connection` execute
 - group and row correlation belong in the data, not in `Reset(...)`
@@ -104,7 +108,8 @@ scalar strings; JSON is used only where a payload has structured fields.
 The current design keeps the high-level sequences intentionally simple:
 
 - nested callback-style calls execute while a parent `Run` or Function call remains active
-- `Run` combines `OpenCall`, `call_metadata`, input schema announcement, and the first input batch when practical
+- `Run` combines `OpenCall`, `call_metadata`, `output_data_schema`, input schema announcement, and the first input
+  batch when practical
 - `cleanup` is sequenced between calls: the previous call closes, `DB` opens `cleanup`, and the next call starts only
   after the cleanup call closes
 - normal completion of the call's data stream is marked by unilateral `CloseCall`; late in-flight stream messages are ignored

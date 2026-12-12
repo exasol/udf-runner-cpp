@@ -27,6 +27,10 @@ Unless stated otherwise, script, call, and column metadata follow the same lifec
 - the latest received instance replaces the previous instance of the same metadata type or named value; and
 - metadata is not sent during an active call.
 
+`Run` data schemas are call-scoped and are not part of this connection-level metadata lifecycle. The DB sends the
+input `DataSchema` using the low-level schema attribute and sends the runner's output schema as `output_data_schema`
+in the same opening `ControlMessage`.
+
 ## Script Metadata
 
 After the `Server` sends `ServerCapabilities`, `DB` may set the connection's script metadata on control stream `0`
@@ -50,19 +54,23 @@ call is sent or between calls, or in the same `StreamMessage` as `OpenCall`. It 
 per-invocation execution context and iterator settings. It follows the shared [metadata lifecycle](#metadata-lifecycle)
 rules.
 
-Column definitions are carried separately in one `column_metadata` JSON payload. It conforms to
-[column_metadata.schema.json](../../../../../udf-runner-cpp/v2/json_schema/column_metadata.schema.json) and may be
-sent according to the shared [metadata lifecycle](#metadata-lifecycle) rules. Column `type` values use official
-Exasol type families, while `type_name` carries the
-complete parameterized Exasol SQL declaration. Their Arrow physical representation and metadata rules are defined in
-[type_mapping.md](type_mapping.md). The shared column-definition contract is defined in
-[column.schema.json](../../../../../udf-runner-cpp/v2/json_schema/column.schema.json) and is referenced by both column
-metadata and import specifications.
+`Run` does not use a `column_metadata` JSON payload. Its input and output `DataSchema` fields carry Exasol logical
+column metadata in `Field.custom_metadata`; the Arrow `Field.type` independently specifies the physical wire type.
+The output schema is carried in a named `output_data_schema` `BinaryPayload`. Its `value` is a standalone FlatBuffer
+rooted at `DataSchema`, using the existing low-level definition; it is not a serialized `Frame`. The runner validates
+this schema and announces the same `DataSchema` on its output data direction before sending its first batch.
+
+Function calls keep the existing `column_metadata` JSON payload, its
+[column_metadata.schema.json](../../../../../udf-runner-cpp/v2/json_schema/column_metadata.schema.json) contract, and
+the shared [metadata lifecycle](#metadata-lifecycle). Column `type` values use official Exasol type families, while
+`type_name` carries the complete parameterized Exasol SQL declaration. The shared column-definition contract remains
+defined in [column.schema.json](../../../../../udf-runner-cpp/v2/json_schema/column.schema.json).
 
 See the [call metadata example](examples/call_metadata.json).
 
-The existing `size`, `precision`, and `scale` properties remain part of the column API. The following definitions show
-how the additional mapped types expose their parameters without requiring the consumer to parse `type_name`:
+The existing `size`, `precision`, and `scale` properties remain part of the Exasol logical column metadata. The
+following definitions show how the additional mapped types expose their parameters without requiring the consumer to
+parse `type_name`:
 
 See the [column definitions example](examples/column_definitions.json).
 
