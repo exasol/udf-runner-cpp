@@ -68,9 +68,9 @@ CallerThreadSocketConnectionAcceptor::CallerThreadSocketConnectionAcceptor(
       shutdown_event(std::move(shutdown_event)),
       logging_provider(logging_provider)
 {
-    EXASOL_UDF_ASSERT(this->listener);
-    EXASOL_UDF_ASSERT(this->epoll);
-    EXASOL_UDF_ASSERT(this->shutdown_event);
+    EXASOL_UDF_ASSERT_ALWAYS(this->listener);
+    EXASOL_UDF_ASSERT_ALWAYS(this->epoll);
+    EXASOL_UDF_ASSERT_ALWAYS(this->shutdown_event);
     this->listener_registration = this->epoll->add(this->listener->native_handle(),
                                                    EpollInterest{.readable = true}, listener_token);
     this->shutdown_registration = this->epoll->add(this->shutdown_event->native_handle(),

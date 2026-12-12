@@ -25,7 +25,7 @@ void CallMessage::reset(std::uint64_t row_id)
     reset_row_id_ = row_id;
 }
 
-void CallMessage::record_batch(interface::ArrowArrayPtr array, bool is_end_of_group)
+void CallMessage::record_batch(interface::ArrowArrayWrapper array, bool is_end_of_group)
 {
     record_batch_ = RecordBatch{std::move(array), is_end_of_group};
 }
@@ -113,8 +113,8 @@ interface::CallMessageBuilder& CallMessageBuilderImpl::reset(std::uint64_t row_i
     return *this;
 }
 
-interface::CallMessageBuilder& CallMessageBuilderImpl::record_batch(interface::ArrowArrayPtr array,
-                                                                    bool is_end_of_group)
+interface::CallMessageBuilder& CallMessageBuilderImpl::record_batch(
+    interface::ArrowArrayWrapper array, bool is_end_of_group)
 {
     message_.record_batch(std::move(array), is_end_of_group);
     return *this;
@@ -179,7 +179,7 @@ interface::OpeningCallMessageBuilder& OpeningCallMessageBuilderImpl::reset(std::
 }
 
 interface::OpeningCallMessageBuilder& OpeningCallMessageBuilderImpl::record_batch(
-    interface::ArrowArrayPtr array, bool is_end_of_group)
+    interface::ArrowArrayWrapper array, bool is_end_of_group)
 {
     message_.record_batch(std::move(array), is_end_of_group);
     return *this;

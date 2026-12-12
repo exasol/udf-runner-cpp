@@ -29,7 +29,7 @@ public:
     MOCK_METHOD(interface::CallMessageBuilderBase&, reset, (std::uint64_t row_id), (override));
     MOCK_METHOD(interface::CallMessageBuilderBase&,
                 record_batch,
-                (interface::ArrowArrayPtr array, bool is_end_of_group),
+                (interface::ArrowArrayWrapper array, bool is_end_of_group),
                 (override));
     MOCK_METHOD(interface::CallMessageBuilderBase&,
                 error,
@@ -52,7 +52,7 @@ public:
     MOCK_METHOD(interface::CallMessageBuilderBase&, reset, (std::uint64_t row_id), (override));
     MOCK_METHOD(interface::CallMessageBuilderBase&,
                 record_batch,
-                (interface::ArrowArrayPtr array, bool is_end_of_group),
+                (interface::ArrowArrayWrapper array, bool is_end_of_group),
                 (override));
     MOCK_METHOD(interface::CallMessageBuilderBase&,
                 error,

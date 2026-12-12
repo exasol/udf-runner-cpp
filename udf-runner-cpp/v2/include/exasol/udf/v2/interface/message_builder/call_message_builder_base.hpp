@@ -1,5 +1,6 @@
 #pragma once
 
+#include <exasol/udf/v2/arrow_bridge/arrow_array_wrapper.hpp>
 #include <exasol/udf/v2/interface/arrow_c_data.hpp>
 
 #include <cstdint>
@@ -42,8 +43,8 @@ public:
     /// Requests that the peer resume sending from `row_id`.
     virtual CallMessageBuilderBase& reset(std::uint64_t row_id) = 0;
     /// Adds or replaces the record batch and its group-boundary flag.
-    virtual CallMessageBuilderBase& record_batch(ArrowArrayPtr array, bool is_end_of_group) = 0;
-    CallMessageBuilderBase& record_batch(ArrowArrayPtr array)
+    virtual CallMessageBuilderBase& record_batch(ArrowArrayWrapper array, bool is_end_of_group) = 0;
+    CallMessageBuilderBase& record_batch(ArrowArrayWrapper array)
     {
         return record_batch(std::move(array), false);
     }

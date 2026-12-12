@@ -11,7 +11,7 @@ namespace exasol::udf::v2::internal
 ContextImpl::ContextImpl(std::shared_ptr<ContextStateInterface> state)
     : state_(std::move(state)), control_stream_(state_)
 {
-    EXASOL_UDF_ASSERT(state_ != nullptr);
+    EXASOL_UDF_ASSERT_ALWAYS(state_ != nullptr);
 }
 
 ContextImpl::~ContextImpl()

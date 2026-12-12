@@ -1,6 +1,6 @@
 #pragma once
 
-#include <exasol/udf/v2/interface/arrow_c_data.hpp>
+#include <exasol/udf/v2/arrow_bridge/arrow_array_wrapper.hpp>
 
 #include <utility>
 
@@ -19,7 +19,7 @@ public:
     RecordBatchView& operator=(RecordBatchView&&)      = delete;
 
     /// Transfers ownership of the received Arrow array to the caller.
-    [[nodiscard]] virtual ArrowArrayPtr take_array() && = 0;
+    [[nodiscard]] virtual ArrowArrayWrapper take_array() && = 0;
     /// Returns whether the final group in this batch ends here.
     [[nodiscard]] virtual bool is_end_of_group() const noexcept = 0;
 

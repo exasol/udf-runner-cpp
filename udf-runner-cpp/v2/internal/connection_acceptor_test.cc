@@ -1,3 +1,5 @@
+#include "assert_test_support.hpp"
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/caller_thread_socket_connection_acceptor.hpp>
 #include <exasol/udf/v2/internal/connection.hpp>
 #include <exasol/udf/v2/linux_epoll.hpp>
@@ -16,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -26,11 +29,16 @@
 namespace
 {
 
+struct AssertionTerminatorSignal final : std::exception
+{
+};
+
 using exasol::udf::v2::EpollInterest;
 using exasol::udf::v2::EpollReadyEvent;
 using exasol::udf::v2::EpollRegistration;
 using exasol::udf::v2::EventFd;
 using exasol::udf::v2::LinuxEpoll;
+using exasol::udf::v2::detail::ScopedAssertionFailureTerminator;
 using exasol::udf::v2::internal::CallerThreadSocketConnectionAcceptor;
 using exasol::udf::v2::internal::ConnectionTimeout;
 using exasol::udf::v2::internal::ConnectionType;
@@ -40,6 +48,15 @@ using exasol::udf::v2::socket::Shutdown;
 using exasol::udf::v2::socket::Socket;
 using exasol::udf::v2::socket::SocketListener;
 using exasol::udf::v2::test_utils::RecordingLoggingProvider;
+
+TEST(ConnectionAcceptorTest, RejectsNullListener)
+{
+    ScopedAssertionFailureTerminator terminator{[] { throw AssertionTerminatorSignal{}; }};
+    RecordingLoggingProvider logging_provider;
+    EXPECT_THROW((CallerThreadSocketConnectionAcceptor(ConnectionType::Tcp, nullptr, nullptr,
+                                                       nullptr, logging_provider)),
+                 AssertionTerminatorSignal);
+}
 
 class FakeSocket final : public Socket
 {
@@ -343,6 +360,30 @@ TEST(CallerThreadSocketConnectionAcceptorTest, ShutdownSignalsButDoesNotDestroyL
         EXPECT_EQ(acceptor.get_next_connection(ConnectionTimeout{}), nullptr);
     }
     EXPECT_EQ(destruction_count, 1);
+}
+
+TEST(CallerThreadSocketConnectionAcceptorTest, RejectsNullEpoll)
+{
+    ScopedAssertionFailureTerminator terminator{[] { throw AssertionTerminatorSignal{}; }};
+    RecordingLoggingProvider logging_provider;
+    int destruction_count = 0;
+    EXPECT_THROW(
+        (CallerThreadSocketConnectionAcceptor(
+            ConnectionType::Tcp, std::make_unique<FakeSocketListener>(nullptr, &destruction_count),
+            nullptr, std::make_unique<FakeEventFd>(), logging_provider)),
+        AssertionTerminatorSignal);
+}
+
+TEST(CallerThreadSocketConnectionAcceptorTest, RejectsNullShutdownEvent)
+{
+    ScopedAssertionFailureTerminator terminator{[] { throw AssertionTerminatorSignal{}; }};
+    RecordingLoggingProvider logging_provider;
+    int destruction_count = 0;
+    EXPECT_THROW(
+        (CallerThreadSocketConnectionAcceptor(
+            ConnectionType::Tcp, std::make_unique<FakeSocketListener>(nullptr, &destruction_count),
+            std::make_unique<FakeEpoll>(), nullptr, logging_provider)),
+        AssertionTerminatorSignal);
 }
 
 TEST(CallerThreadSocketConnectionAcceptorTest, TerminatesForMissingDependencies)
