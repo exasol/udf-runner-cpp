@@ -6,8 +6,9 @@ flowchart LR
         C[Sender coordination] --> S[OutboundMessageSelectorInterface]
         C --> E[WireMessageEncoderInterface]
         C --> F[ActiveTransmissionFactoryInterface]
+        ET[EncodedTransmission] -. implements .-> EI[EncodedTransmissionInterface]
         W[WireMessageEncoder] -. implements .-> E
-        W -. weak reuse guard .-> V
+        W -. use_count() == 1 reuse check .-> B
         W -->|shared builder owner| B[FlatBufferBuilder]
         P[SocketActiveTransmissionFactory] -. implements .-> F
         T[ActiveTransmission]
@@ -17,9 +18,10 @@ flowchart LR
         S <--> A[CallOutboundStateInterface]
         F --> T
         T --> E
-        E --> V[shared const EncodedTransmission]
-        V --> T
-        V -->|private shared owner| B
+        T --> EI
+        E --> V[unique_ptr const EncodedTransmissionInterface]
+        V -->|moved unique owner| T
+        ET -->|private shared owner| B
     end
     L -. borrowed Socket .-> P
     T --> X[Socket]

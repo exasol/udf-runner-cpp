@@ -15,9 +15,9 @@ sequenceDiagram
             G->>F: create(SelectedOutbound, encoder)
             F->>T: construct(SelectedOutbound, encoder)
             T->>E: encode(SelectedOutbound)
-            E-->>T: shared_ptr<const EncodedTransmission>
+            E-->>T: unique_ptr<const EncodedTransmissionInterface>
             F-->>G: ActiveTransmissionInterface
-            Note over T,E: ActiveTransmission derives the four-byte little-endian prefix once and retains the immutable result and builder
+            Note over T,E: ActiveTransmission retains the unique result interface, derives the four-byte prefix once, and writes its read-only views
             G->>T: continue_write()
             alt transmission complete
                 T-->>G: Complete

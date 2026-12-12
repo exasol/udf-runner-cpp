@@ -32,13 +32,14 @@ and optional transmission; each child contract is defined in its class subsectio
 | --- | --- | --- |
 | [`OutboundMessageSender`](#class-outboundmessagesender) | Admits outbound work and writes selected messages until the socket blocks | Selector, encoder, factory, optional active transmission |
 | [`OutboundMessageSelectorInterface`](#class-outboundmessageselectorinterface) | Defines admission, selection, registration, credit, and retirement | No state |
-| [`WireMessageEncoderInterface`](#class-wiremessageencoderinterface) | Encodes one selected message into an `EncodedTransmission` | No state |
-| [`WireMessageEncoder`](#class-wiremessageencoder) | Reuses the frame builder while guarding live frame views | Shared builder owner, weak transmission reference, temporary conversion state |
+| [`WireMessageEncoderInterface`](#class-wiremessageencoderinterface) | Encodes one selected message into an `EncodedTransmissionInterface` | No state |
+| [`WireMessageEncoder`](#class-wiremessageencoder) | Reuses the frame builder while guarding live frame views | Shared builder owner, temporary conversion state |
+| [`EncodedTransmissionInterface`](#class-encodedtransmissioninterface) | Exposes read-only frame and inline-buffer views | No state |
+| [`EncodedTransmission`](#class-encodedtransmission) | Implements the read-only encoded-result interface | Private shared builder owner, optional batch owner, and spans |
 | [`ActiveTransmissionFactoryInterface`](#class-activetransmissionfactoryinterface) | Creates a transmission and supplies the reusable encoder | No state |
 | [`SocketActiveTransmissionFactory`](#class-socketactivetransmissionfactory) | Creates socket-bound transmissions | Borrowed socket reference |
 | [`ActiveTransmissionInterface`](#class-activetransmissioninterface) | Reports complete or would-block and throws other socket failures | Transmission and progress state |
-| [`ActiveTransmission`](#class-activetransmission) | Encodes one selected message and tracks partial writes | Const encoded owner, frame-length prefix, and segment progress |
-| [`EncodedTransmission`](#class-encodedtransmission) | Provides immutable frame and inline-buffer views | Private shared builder owner, optional batch owner, and spans |
+| [`ActiveTransmission`](#class-activetransmission) | Encodes one selected message and tracks partial writes | Unique encoded-result interface owner, frame-length prefix, and segment progress |
 
 ### Sender and transmission structure
 The component diagram shows the sender's selection and encoding boundaries, the shared builder owner
@@ -66,8 +67,8 @@ EventLoop-owned socket to each transmission.
 
 ##### Sender dependencies
 The sender owns a selector, reusable encoder, factory, and at most one active transmission; member
-order destroys the active transmission before the encoder, while its encoded result also retains the
-builder independently.
+order destroys the active transmission before the encoder, and the encoded result retains the builder
+for its frame-view lifetime.
 
 ```mermaid
 classDiagram
@@ -187,7 +188,7 @@ not retried.
 ##### Sender verification
 Sender tests verify would-block retention and resumption, no next selection before completion,
 null-factory terminal failure, and retention of encoded frame views and their batch owner;
-encoder tests cover reuse after owner release and the live-owner assertion.
+encoder tests cover reuse after result destruction and the live-owner assertion.
 
 ### Class: OutboundMessageSelectorInterface
 
@@ -262,15 +263,15 @@ at the sender boundary.
 
 #### Constraints and strategy
 
-##### Shared transmission result
-Encoding returns a shared `EncodedTransmission` so the active transmission retains inline-buffer
-owners and the builder backing the serialized frame.
+##### Unique encoded-result interface
+Encoding returns a unique pointer to a read-only `EncodedTransmissionInterface`; the concrete
+move-only result retains the inline-buffer owner and builder backing the serialized frame.
 
 #### Structure
 
 ##### Encoder implementation
-`WireMessageEncoder` implements this interface and shares ownership of the reusable FlatBuffer
-builder with the current encoded result.
+`WireMessageEncoder` implements this interface and returns the concrete encoded result through its
+read-only interface.
 
 ```mermaid
 classDiagram
@@ -282,42 +283,43 @@ classDiagram
 #### Interfaces
 
 ##### Encode operation
-The encoder consumes one selected message and returns the owners and byte views needed to write its
-frame.
+The encoder consumes one selected message and returns a non-null unique pointer to the read-only
+frame and inline-buffer view interface.
 
 ```cpp
 class WireMessageEncoderInterface {
 public:
     virtual ~WireMessageEncoderInterface() = default;
-    virtual std::shared_ptr<const EncodedTransmission> encode(SelectedOutbound&& message) = 0;
+    virtual std::unique_ptr<const EncodedTransmissionInterface> encode(
+        SelectedOutbound&& message) = 0;
 };
 ```
 
 #### Behavior
 
 ##### Encode-once handoff
-`ActiveTransmission` invokes the interface once during construction and retains the returned shared
+`ActiveTransmission` invokes the interface once during construction and retains the returned unique
 pointer until completion or abort.
 
 #### Cross-cutting concepts and decisions
 
 ##### Builder reuse guard
-The [WireMessageEncoder contract](#class-wiremessageencoder) owns the weak-reference guard that
-prevents reuse while a transmission is live.
+The [WireMessageEncoder contract](#class-wiremessageencoder) checks the builder's shared-owner count
+before reuse.
 
 #### Quality and risks
 
 ##### Live view invariant
-Encoding while a previous transmission remains shared triggers `EXASOL_UDF_ASSERT_ALWAYS` before the
-builder is reused.
+Encoding while a previous concrete result still owns the builder triggers
+`EXASOL_UDF_ASSERT_ALWAYS` before the builder is reused.
 
 ### Class: WireMessageEncoder
 
 #### Context and goals
 
 ##### Reusable frame encoding
-The encoder shares ownership of one `FlatBufferBuilder` with each live encoded result and reuses its
-allocation across messages only after the previous result expires.
+The encoder owns one `FlatBufferBuilder` through a `shared_ptr`; each live result retains another
+owner. The encoder reuses the allocation only when its `shared_ptr` is the builder's sole owner.
 
 #### Constraints and strategy
 
@@ -330,8 +332,8 @@ implementation](https://github.com/google/flatbuffers/blob/v25.2.10/include/flat
 #### Structure
 
 ##### Builder and guard state
-The encoder shares ownership of the builder and keeps a weak reference to its latest
-`EncodedTransmission`; a larger frame may grow capacity that later messages reuse.
+The encoder owns a shared pointer to the builder and checks its owner count before reuse. A larger
+frame may grow capacity that later messages reuse.
 
 ```mermaid
 classDiagram
@@ -339,54 +341,54 @@ classDiagram
     class FlatBufferBuilder
     class EncodedTransmission
     WireMessageEncoder o-- FlatBufferBuilder : shared owner
-    WireMessageEncoder ..> EncodedTransmission : weak guard
+    EncodedTransmission o-- FlatBufferBuilder : result owner
+    WireMessageEncoder ..> FlatBufferBuilder : reuse when use_count is 1
 ```
 
 #### Interfaces
 
 ##### Concrete encoder contract
-The concrete encoder shares one builder with its current encoded result and keeps a weak reference to
-that result; it implements the interface used by `ActiveTransmission` .
+The concrete encoder owns the reusable builder and returns a unique pointer to a result that shares it;
+it implements the interface used by `ActiveTransmission` .
 
 ```cpp
 class WireMessageEncoder final : public WireMessageEncoderInterface {
 public:
-    std::shared_ptr<const EncodedTransmission> encode(SelectedOutbound&& message) override;
+    std::unique_ptr<const EncodedTransmissionInterface> encode(
+        SelectedOutbound&& message) override;
 private:
     std::shared_ptr<flatbuffers::FlatBufferBuilder> frame_builder_{
         std::make_shared<flatbuffers::FlatBufferBuilder>()};
-    std::weak_ptr<const EncodedTransmission> last_encoded_transmission_;
 };
 ```
 
 ##### Builder reuse sketch
-The weak reference detects a live prior result, while `EncodedTransmission` retains a private shared
-owner of the builder backing its serialized-frame view.
+The result retains a shared owner of the builder backing its serialized-frame view. Before clearing,
+the encoder verifies that its pointer is the builder's only owner.
 
 ```cpp
-std::shared_ptr<const EncodedTransmission> WireMessageEncoder::encode(SelectedOutbound&& message) {
-    EXASOL_UDF_ASSERT_ALWAYS(last_encoded_transmission_.expired());
+std::unique_ptr<const EncodedTransmissionInterface> WireMessageEncoder::encode(
+    SelectedOutbound&& message) {
+    EXASOL_UDF_ASSERT_ALWAYS(frame_builder_.use_count() == 1);
     frame_builder_->Clear();
     /* Build the frame using *frame_builder_; move the selected batch into
        inline_buffer_owner and derive all inline-buffer views from that batch. */
-    auto encoded = std::make_shared<EncodedTransmission>(
+    return std::make_unique<EncodedTransmission>(
         frame_builder_, std::move(inline_buffer_owner), std::move(inline_buffers));
-    last_encoded_transmission_ = encoded;
-    return encoded;
 }
 ```
 
 #### Behavior
 
 ##### Builder reuse order
-The weak guard permits the next `Clear()` only after every shared owner of the previous
-`EncodedTransmission` expires; `ActiveTransmission` releases its owner after completion or abort.
+The `use_count() == 1` guard permits the next `Clear()` only after the previous concrete
+`EncodedTransmission` is destroyed and releases its builder owner.
 
 #### Cross-cutting concepts and decisions
 
 ##### Serialized frame ownership
 `EncodedTransmission::serialized_frame()` derives bytes from the shared builder; the result's private
-builder owner keeps those bytes allocated, and the weak reference prevents mutation while the result
+builder owner keeps those bytes allocated, and the use-count guard prevents mutation while the result
 is live.
 
 #### Quality and risks
@@ -568,8 +570,8 @@ The sender keeps at most one active transmission and completes it before selecti
 Non-would-block socket errors throw to EventLoop's outbound error boundary.
 
 ##### Active transmission verification
-Active-transmission tests verify one encode per construction and retention of the const encoded owner,
-derived frame view, and optional batch owner while writes are pending.
+Active-transmission tests verify one encode per construction and retention of the unique result
+interface, derived frame view, and optional batch owner while writes are pending.
 
 ### Class: ActiveTransmission
 
@@ -582,26 +584,26 @@ and inline buffers in order.
 #### Constraints and strategy
 
 ##### Encoded view lifetime
-The transmission retains the [EncodedTransmission](#class-encodedtransmission), which owns the
-optional record-batch wrapper backing all inline-buffer spans and a private shared builder owner for
-its serialized-frame view.
+The transmission retains the [EncodedTransmissionInterface](#class-encodedtransmissioninterface)
+through unique ownership. The concrete implementation owns the optional record-batch wrapper backing
+all inline-buffer spans and a private shared builder owner for its serialized-frame view.
 
 #### Structure
 
 ##### Transmission members
-The transmission owns a const shared encoded result, prepares its four-byte little-endian frame
+The transmission owns a move-only encoded result, prepares its four-byte little-endian frame
 length prefix once, borrows the EventLoop socket, and tracks segment index and byte offset.
 
 ```mermaid
 classDiagram
     class ActiveTransmission
-    class EncodedTransmission
+    class EncodedTransmissionInterface
     class FrameLengthPrefix {
         +array~byte, 4~ bytes
     }
     class Socket
     class WireMessageEncoderInterface
-    ActiveTransmission *-- EncodedTransmission
+    ActiveTransmission *-- EncodedTransmissionInterface
     ActiveTransmission *-- FrameLengthPrefix : four-byte little-endian
     ActiveTransmission ..> Socket : borrowed
     ActiveTransmission ..> WireMessageEncoderInterface : encodes
@@ -611,8 +613,8 @@ classDiagram
 
 ##### Concrete construction
 The constructor encodes the selected message once, asserts that the encoder returns a non-null
-result, and derives the wire prefix from the serialized frame size. The prefix is retained separately
-so partial writes can resume without changing `EncodedTransmission`.
+interface, and derives the wire prefix from the serialized frame size. The prefix is retained
+separately so partial writes can resume without changing the encoded result.
 
 ```cpp
 class ActiveTransmission final : public ActiveTransmissionInterface {
@@ -625,7 +627,7 @@ public:
     }
     WriteStatus continue_write() override;
 private:
-    std::shared_ptr<const EncodedTransmission> encoded_;
+    std::unique_ptr<const EncodedTransmissionInterface> encoded_;
     std::array<std::byte, 4> frame_length_prefix_{};
     socket::Socket& socket_;
     std::size_t segment_index_{};
@@ -651,17 +653,61 @@ builder owner.
 
 ##### Abort cleanup
 On completion or connection abort, destroying the transmission releases its `EncodedTransmission`
-owner; the builder remains alive until the last encoded-result owner is released.
+and builder owner; the encoder's shared pointer keeps the builder allocation available for reuse.
+
+### Class: EncodedTransmissionInterface
+
+#### Context and goals
+
+##### Read-only transmission segments
+The interface exposes the serialized frame and inline-buffer spans consumed by
+`ActiveTransmission`, without exposing the builder or buffer owners.
+
+#### Structure
+
+##### Encoder result boundary
+`WireMessageEncoderInterface` returns a unique pointer to this interface, and `ActiveTransmission`
+retains it until the write completes or aborts.
+
+```mermaid
+classDiagram
+    class ActiveTransmission
+    class EncodedTransmissionInterface
+    class EncodedTransmission
+    EncodedTransmission ..|> EncodedTransmissionInterface
+    ActiveTransmission --> EncodedTransmissionInterface : unique owner
+```
+
+#### Interfaces
+
+##### Read-only segment accessors
+The concrete result can expose frame and inline-buffer spans while retaining their owners privately.
+
+```cpp
+class EncodedTransmissionInterface {
+public:
+    virtual ~EncodedTransmissionInterface() = default;
+    virtual std::span<const std::byte> serialized_frame() const = 0;
+    virtual const std::vector<std::span<const std::byte>>& inline_buffers() const = 0;
+};
+```
+
+#### Quality and risks
+
+##### Test seam
+Tests can return a controlled encoded-result implementation through the encoder interface while
+exercising the real `ActiveTransmission` write behavior.
 
 ### Class: EncodedTransmission
 
 #### Context and goals
 
 ##### Encoded bytes and owners
-`EncodedTransmission` is immutable after construction. It owns the record-batch wrappers and a
-private shared owner of the frame builder; its const accessors expose read-only inline-buffer views
-and derive the serialized-frame view from that builder. `ActiveTransmission` owns the four-byte
-little-endian frame-length prefix.
+`EncodedTransmission` is the move-only concrete implementation of
+[`EncodedTransmissionInterface`](#class-encodedtransmissioninterface). It owns an optional
+record-batch wrapper and a private shared owner of the frame builder; its const accessors expose
+read-only inline-buffer views and derive the serialized-frame view from that builder.
+`ActiveTransmission` owns the four-byte little-endian frame-length prefix.
 
 #### Constraints and strategy
 
@@ -683,10 +729,12 @@ derives the builder's bytes; it stores neither a frame span nor the wire prefix.
 classDiagram
     class RecordBatchWrapper
     class FlatBufferBuilder
+    class EncodedTransmissionInterface
     class EncodedTransmission {
         -shared_ptr~FlatBufferBuilder~ frame_builder_owner_
         -optional~RecordBatchWrapper~ inline_buffer_owner_
     }
+    EncodedTransmission ..|> EncodedTransmissionInterface
     EncodedTransmission "1" *-- "0..1" RecordBatchWrapper : inline buffer owner
     EncodedTransmission o-- FlatBufferBuilder : private shared owner
     EncodedTransmission ..> FlatBufferBuilder : serialized frame view
@@ -697,11 +745,16 @@ classDiagram
 ##### Encoded result declaration
 The constructor accepts the builder owner, an optional record-batch wrapper, and the corresponding
 inline-buffer views. The wrapper retains all backing memory for those views; control-only results use
-`std::nullopt`. Every member is private, and consumers cannot inspect or retrieve either owner.
+`std::nullopt`. All data members are private, and consumers cannot inspect or retrieve either owner.
 
 ```cpp
-class EncodedTransmission {
+class EncodedTransmission final : public EncodedTransmissionInterface {
 public:
+    EncodedTransmission(const EncodedTransmission&) = delete;
+    EncodedTransmission& operator=(const EncodedTransmission&) = delete;
+    EncodedTransmission(EncodedTransmission&&) = default;
+    EncodedTransmission& operator=(EncodedTransmission&&) = default;
+
     EncodedTransmission(
         std::shared_ptr<flatbuffers::FlatBufferBuilder> frame_builder_owner,
         std::optional<RecordBatchWrapper> inline_buffer_owner,
@@ -710,11 +763,11 @@ public:
           inline_buffer_owner_(std::move(inline_buffer_owner)),
           inline_buffers_(std::move(inline_buffers)) {}
 
-    [[nodiscard]] std::span<const std::byte> serialized_frame() const {
+    [[nodiscard]] std::span<const std::byte> serialized_frame() const override {
         return {reinterpret_cast<const std::byte*>(frame_builder_owner_->GetBufferPointer()),
                 frame_builder_owner_->GetSize()};
     }
-    [[nodiscard]] const std::vector<std::span<const std::byte>>& inline_buffers() const {
+    [[nodiscard]] const std::vector<std::span<const std::byte>>& inline_buffers() const override {
         return inline_buffers_;
     }
 
@@ -735,14 +788,14 @@ order.
 
 ##### Owner and view alignment
 Inline-buffer spans are backed by the private optional `inline_buffer_owner_`, and the serialized-frame
-view is derived from `frame_builder_owner_`. The encoder's weak reference prevents reuse while the
-result is live.
+view is derived from `frame_builder_owner_`. The encoder's `use_count() == 1` guard prevents reuse
+while the result is live.
 
 #### Quality and risks
 
-##### Shared lifetime guard
-The immutable shared result keeps the builder and optional record-batch wrapper alive until the last
-owner is destroyed; the encoder's weak reference prevents builder reuse until that same point.
+##### Builder reuse guard
+The move-only result keeps the builder and optional record-batch wrapper alive until the result is
+destroyed; the encoder's shared-owner count prevents builder reuse until that point.
 
 ## Interfaces
 
@@ -810,8 +863,9 @@ void EventLoop::write_outbound_until_would_block(bool socket_writable) {
 ## Cross-cutting concepts and decisions
 
 ### Frame builder lifetime
-The sender destroys each active transmission before reusing the encoder; the encoder's weak
-reference detects any additional shared owner that keeps the derived frame view's builder unchanged.
+The sender destroys each active transmission before reusing the encoder. On the EventLoop scheduler
+thread, `frame_builder_.use_count() == 1` means the encoder is the builder's sole owner; the live
+move-only result adds one owner and blocks reuse.
 
 ## Quality and risks
 
