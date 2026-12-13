@@ -11,7 +11,7 @@ This component owns worker-visible message routing and logical stream state; soc
 ## Structure
 
 ### Context component relationships
-`ContextImpl` owns a shared `ContextState`; that state owns the `StreamRegistry` and background interface, while call handles retain only weak references to the state.
+`ContextImpl` holds shared state through `ContextStateInterface`, which `ContextState` implements. `ContextState` owns the `StreamRegistry` and background interface; call and control-stream handles retain only weak references to the state interface.
 
 ```mermaid
 classDiagram
@@ -19,17 +19,27 @@ classDiagram
   class Call
   class ControlStream
   class ContextImpl
+  class CallImpl
+  class ControlStreamImpl
+  class ContextStateInterface {
+    <<interface>>
+  }
   class ContextState
   class StreamRegistry
   class CallState
   class BackgroundThreadInterface
   ContextImpl ..|> Context
-  ContextImpl *-- ContextState
-  ContextImpl *-- ControlStream
+  CallImpl ..|> Call
+  ControlStreamImpl ..|> ControlStream
+  ContextImpl o-- ContextStateInterface : shared state
+  ContextState ..|> ContextStateInterface
+  ContextImpl *-- ControlStreamImpl
   ContextState *-- StreamRegistry
   StreamRegistry *-- "0..*" CallState
   ContextState --> BackgroundThreadInterface
-  ContextState ..> Call : creates handle
+  ContextImpl ..> CallImpl : creates
+  CallImpl ..> ContextStateInterface : weak reference
+  ControlStreamImpl ..> ContextStateInterface : weak reference
 ```
 
 ### Logical stream state

@@ -51,7 +51,7 @@ The complete declaration is shown in the [worker-facing interface](#worker-facin
 #### Behavior
 
 ##### Peer and local call creation
-`accept_call()` returns the next peer call with its opening message queued for the first receive; `open_call()` reserves a local ID, registers state, and submits one opening message as defined by the [composite call message contract](context_messages.md#composite-call-message), without waiting for a response.
+`accept_call()` returns the next peer call with its opening message queued for the first receive. `create_opening_call_message_builder()` reserves a local ID and binds it to the returned builder; `open_call()` validates and registers that reserved ID, then submits one opening message as defined by the [composite call message contract](context_messages.md#composite-call-message), without waiting for a response.
 
 ##### Open-call ownership
 A reserved local ID remains consumed if its builder is abandoned or opening fails; builder ownership follows the [message ownership contract](context_messages.md#message-composition-and-ownership).
