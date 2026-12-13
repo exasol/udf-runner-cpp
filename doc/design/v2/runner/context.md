@@ -39,4 +39,4 @@ Stream IDs, pending queues, inbound-call ordering, and dispatch are defined in t
 Worker-facing interfaces are backed by Internal implementations that retain verified frame storage and expose typed views; the [relationship diagram source](interface_implementation_relationships.mmd) is the source of truth for the [rendered implementation map](interface_implementation_relationships.svg).
 
 ### Design specifications
-The [Context interface](context_interface.md) defines the worker-facing API and observable behavior. The [Context implementation](context_implementation.md) defines internal state, stream routing, and lifecycle behavior.
+The [Context interface](context_interface.md) defines worker-facing handle operations; [Context messages](context_messages.md) defines message types and field semantics; the [Context implementation](context_implementation.md) defines internal state, stream routing, and lifecycle behavior.

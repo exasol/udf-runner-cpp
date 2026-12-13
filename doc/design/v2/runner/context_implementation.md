@@ -146,4 +146,3 @@ sequenceDiagram
 
 ### Context creation
 `ContextManager::create()` constructs the context with a connected `Connection` and an explicit role, and publishes it only after its Background I/O implementation is ready.
-

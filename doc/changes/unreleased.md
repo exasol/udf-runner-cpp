@@ -40,7 +40,7 @@
 
 ## Internal
 
-* #185: Reorganized the v2 runner design into component specifications and split the Context interface from its implementation
+* #185: Reorganized the v2 runner design into component specifications and split Context interface, implementation, and message contracts
 * #174: Kept the scoped assertion test override out of the public v2 header
 * #150: Added Hedron's Bazel compile commands extractor to v2 and documented
   generating `compile_commands.json`

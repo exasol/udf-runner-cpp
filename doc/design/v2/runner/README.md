@@ -39,7 +39,7 @@ The component design and authoritative interface contracts are defined in the li
 ## Interfaces
 
 ### Worker-facing API
-Workers interact with `Context`, `Call`, and `ControlStream` through project-owned C++ types and exchange Arrow data through the Arrow C Data Interface; see the [Context API contract](context_interface.md#worker-facing-interface).
+Workers interact with `Context`, `Call`, and `ControlStream` through project-owned C++ types and exchange Arrow data through the Arrow C Data Interface; see the [Context API contract](context_interface.md#worker-facing-interface) and [message type contract](context_messages.md).
 
 ### Component interfaces
 Components depend on their children through the interfaces documented in the linked component specifications, with ownership transfer stated at each handoff.
