@@ -196,6 +196,26 @@ Builder and view types, permitted fields, and Arrow ownership are defined in the
 ### Status and result contract
 Readiness calls return `MessageStatus` without consuming a message, while consuming or sending calls return a `Result<T>` with an `OperationStatus` such as `Ok`, `TimedOut`, `Cancelled`, `PeerClosed`, `ProtocolError`, `TransportError`, `ContextClosed`, or `InvalidArgument`; `MessageStatus` distinguishes `MessageAvailable`, `NoMessage`, `TimedOut`, `Cancelled`, `PeerClosed`, `ConnectionError`, and `ContextClosed`.
 
+Conceptually, a value-returning result contains a status, an optional value, and optional error
+details; `Result<void>` omits the value:
+
+```text
+Result<T> {
+    OperationStatus status
+    optional<T> value
+    optional<ErrorInfo> error
+}
+
+Result<void> {
+    OperationStatus status
+    optional<ErrorInfo> error
+}
+```
+
+Success has status `Ok` and a value when `T` is not `void`. Failure has no value and may carry an
+`ErrorInfo`. `ContextClosed` means the context is no longer available to the operation, including
+when a handle outlives it; `PeerClosed` reports closure of one call stream.
+
 ## Behavior
 
 ### Readiness and stream consumption

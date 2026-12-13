@@ -86,6 +86,39 @@ The registry applies the endpoint ownership and ID-reuse rules from the protocol
 ##### Stream state
 The registry stores one `CallState` per live call and per-stream FIFO queues, plus the ordered unaccepted-call IDs and control pending sequence.
 
+##### Dispatch relationships
+`ContextState` drains inbound batches and asks `StreamRegistry` to route each complete view. The
+registry owns per-call queues and reports whether a view was routed, discarded as delayed traffic,
+or requires a protocol error or connection shutdown.
+
+```mermaid
+classDiagram
+  class ContextState
+  class BackgroundThreadInterface
+  class StreamRegistry {
+    +reserve_local_stream_id()
+    +dispatch(InboundMessage)
+    +take_call_message(stream_id)
+    +take_control_message()
+    +mark_local_close_accepted(stream_id)
+  }
+  class CallState {
+    pending_messages
+    local_close_accepted
+    peer_close_received
+  }
+  class DispatchResult {
+    Routed
+    Discarded
+    ProtocolError
+    ConnectionShutdown
+  }
+  ContextState --> BackgroundThreadInterface : drains batches and waits
+  ContextState *-- StreamRegistry
+  StreamRegistry *-- "0..*" CallState
+  StreamRegistry ..> DispatchResult : returns
+```
+
 #### Interfaces
 
 ##### Internal registry operations
@@ -111,6 +144,138 @@ Each message view carries its verified `stream_id`; outbound builders are bound 
 
 ##### Invalid stream handling
 Control/call view mismatches, openings on local-owned IDs, reused peer IDs, and unexplained IDs beyond the relevant high-water mark fail the connection as protocol errors.
+
+## Implementation sketches
+The sketches illustrate the decisions behind the preceding rules. Container types and error
+helpers are conceptual; protocol ownership and ordering rules remain authoritative in the linked
+protocol specification.
+
+### Local ID reservation
+The configured endpoint starts with its protocol-assigned local ID sequence and advances by two.
+Reserving an ID advances the local high-water mark immediately, so abandoning its opening builder
+does not make the ID reusable.
+
+```text
+reserve_local_stream_id():
+    if next_local_stream_id is absent:
+        return allocation_failure
+
+    id = next_local_stream_id
+    local_high_water_mark = id
+    if id > UINT64_MAX - 2:
+        next_local_stream_id = absent
+    else:
+        next_local_stream_id = id + 2
+    return id
+```
+
+### Inbound dispatch
+Stream `0` is reserved for control messages. For call messages, active streams accept non-opening
+messages in FIFO order until peer close; inactive IDs are classified by endpoint ownership and
+high-water marks.
+
+```text
+dispatch(view):
+    if view is a control message:
+        if view is null or view.stream_id != 0:
+            return ProtocolError
+        control_pending.push(view)
+        return view.has_close_connection ? ConnectionShutdown : Routed
+
+    if view is not a call message or view is null or view.stream_id == 0:
+        return ProtocolError
+
+    id = view.stream_id
+    if active_calls contains id:
+        state = active_calls[id]
+        if state.peer_close_received:
+            return Discarded
+        if view.contains_open_call:
+            return ProtocolError
+        state.pending.push(view)
+        if view.contains_close_call:
+            state.peer_close_received = true
+        return Routed
+
+    if id belongs to the local endpoint:
+        if view.contains_open_call or id > local_high_water_mark:
+            return ProtocolError
+        return Discarded  // delayed traffic for a retired local-owned ID
+
+    if id <= peer_high_water_mark:
+        return view.contains_open_call ? ProtocolError : Discarded
+    if not view.contains_open_call:
+        return ProtocolError
+
+    peer_high_water_mark = id
+    active_calls[id] = CallState(pending = [view],
+                                 peer_close_received = view.contains_close_call)
+    unaccepted_call_ids.push(id)
+    return Routed
+```
+
+### Inbound batch handoff
+The background component supplies complete messages; it does not inspect the registry or call handles.
+
+```text
+dispatch_inbound_batch():
+    for view in background_thread.dequeue_inbound_messages():
+        outcome = stream_registry.dispatch(view)
+        if outcome == ProtocolError:
+            publish_protocol_error_and_request_shutdown()
+            return
+        if outcome == ConnectionShutdown:
+            publish_connection_shutdown_and_request_shutdown()
+            return
+```
+
+### Outbound acceptance
+The call state transition for a local close occurs only after the outbound queue accepts the
+message. Rejection recovers the builder for the caller; earlier accepted messages remain ahead of
+an accepted close in FIFO order.
+
+Opening a call registers its reserved ID before enqueueing the opening message. If enqueue fails,
+the registry entry is rolled back, but the ID and high-water mark remain consumed.
+
+```text
+open_call(opening_builder):
+    if opening_builder is null or not owned_by_context(opening_builder):
+        return InvalidArgument
+    id = opening_builder.stream_id
+    if not opening_builder.contains_open_call:
+        return InvalidArgument
+    if not stream_registry.register_local_call(id, opening_builder.contains_close_call):
+        return InvalidArgument
+
+    outbound = wrap(move(opening_builder))
+    if not background_thread.enqueue_outbound_message(outbound):
+        opening_builder = recover_opening_builder(move(outbound))
+        stream_registry.rollback_local_call(id)
+        return enqueue_failure
+    return id
+```
+
+```text
+send_call_message(stream_id, caller_builder):
+    state = stream_registry.find_call_state(stream_id)
+    if state is absent or state.peer_close_received:
+        return PeerClosed
+    if state.local_close_accepted:
+        return ProtocolError
+    if caller_builder is null or not owned_by_context(caller_builder):
+        return InvalidArgument
+    if caller_builder.stream_id != stream_id or caller_builder.contains_open_call:
+        return InvalidArgument
+
+    closes_call = caller_builder.contains_close_call
+    outbound = wrap(move(caller_builder))
+    if not background_thread.enqueue_outbound_message(outbound):
+        caller_builder = recover_builder(move(outbound))
+        return enqueue_failure
+    if closes_call:
+        stream_registry.mark_local_close_accepted(stream_id)
+    return accepted
+```
 
 ## Interfaces
 
