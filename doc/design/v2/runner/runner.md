@@ -177,7 +177,7 @@ When capacity is exhausted, the configured admission policy applies and the conn
 #### Constraints and strategy
 
 ##### Protocol boundary
-`Worker` does not parse wire messages; protocol initialization, stream dispatch, and close handling remain behind the [Context contract](context.md#worker-facing-interface).
+`Worker` does not parse wire messages; protocol initialization and close handling remain behind the [Context interface](context_interface.md#worker-facing-interface), while the [Context implementation](context_implementation.md#inbound-dispatch) owns internal stream dispatch.
 
 #### Structure
 
@@ -285,7 +285,7 @@ flowchart TD
 #### Cross-cutting concepts and decisions
 
 ##### Endpoint role
-The manager configures each context with the runner's server endpoint role; the [Context construction design](context.md#endpoint-role-configuration) owns the role contract.
+The manager configures each context with the runner's server endpoint role; the [Context implementation](context_implementation.md#endpoint-role-configuration) owns the role contract.
 
 #### Quality and risks
 
@@ -295,7 +295,7 @@ The manager publishes a context only after its background I/O dependencies are r
 ## Interfaces
 
 ### Component contracts
-`Runner` composes the [connection acceptor](connection_acceptor.md#runner-handoff), [worker-facing Context](context.md#worker-facing-interface), and [background I/O](background_io.md#context-facing-interface) through owned Internal interfaces; those component specifications own their respective contracts.
+`Runner` composes the [connection acceptor](connection_acceptor.md#runner-handoff), [worker-facing Context](context_interface.md#worker-facing-interface), and [background I/O](background_io.md#context-facing-interface) through owned Internal interfaces; those component specifications own their respective contracts.
 
 ### Composition sketch
 The sketch shows ownership at the composition boundary; it is conceptual and does not introduce a new public API or prescribe constructor spelling.

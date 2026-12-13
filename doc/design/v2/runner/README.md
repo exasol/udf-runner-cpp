@@ -39,7 +39,7 @@ The component design and authoritative interface contracts are defined in the li
 ## Interfaces
 
 ### Worker-facing API
-Workers interact with `Context`, `Call`, and `ControlStream` through project-owned C++ types and exchange Arrow data through the Arrow C Data Interface; see the [Context API contract](context.md#worker-facing-interface).
+Workers interact with `Context`, `Call`, and `ControlStream` through project-owned C++ types and exchange Arrow data through the Arrow C Data Interface; see the [Context API contract](context_interface.md#worker-facing-interface).
 
 ### Component interfaces
 Components depend on their children through the interfaces documented in the linked component specifications, with ownership transfer stated at each handoff.
@@ -52,7 +52,7 @@ An accepted connection moves from the acceptor to a worker, then to a context th
 ![Connection lifecycle](connection_lifecycle.svg)
 
 ### Context and transport behavior
-Context owns worker-visible stream dispatch while background I/O owns socket processing; [Context readiness and stream consumption](context.md#readiness-and-stream-consumption) and [background read/write ordering](background_io.md#read-and-write-ordering) define their ordering and failure behavior.
+Context owns worker-visible stream dispatch while background I/O owns socket processing; [Context readiness and stream consumption](context_interface.md#readiness-and-stream-consumption), [internal Context dispatch](context_implementation.md#readiness-and-stream-consumption), and [background read/write ordering](background_io.md#read-and-write-ordering) define their ordering and failure behavior.
 
 ### Descriptor ownership
 An accepted connection has one owner through queue submission, worker execution, context creation, and teardown; the [ownership state diagram source](descriptor_ownership.mmd) and [rendered diagram](descriptor_ownership.svg) show those transitions.
