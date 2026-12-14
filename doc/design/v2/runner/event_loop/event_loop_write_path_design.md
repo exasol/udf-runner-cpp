@@ -19,8 +19,8 @@ The [low-level protocol](../../protocol/low_level/protocol.md) defines message e
 limits, and wire order; frame length excludes trailing inline buffers.
 
 ### Socket ownership
-EventLoop owns the connected socket; the sender owns selection and transmission progress and
-receives a socket-bound active-transmission factory.
+EventLoop owns the connected socket and constructs the sender after the socket member is initialized;
+the sender owns selection and transmission progress and its factory borrows that owned socket.
 
 ## Structure
 
@@ -31,7 +31,7 @@ and optional transmission; each child contract is defined in its class subsectio
 | Component | Responsibility | Owns |
 | --- | --- | --- |
 | [`OutboundMessageSender`](#class-outboundmessagesender) | Admits outbound work and writes selected messages until the socket blocks | Selector, encoder, factory, optional active transmission |
-| [`OutboundMessageSelectorInterface`](#class-outboundmessageselectorinterface) | Defines admission, selection, registration, credit, and retirement | No state |
+| [`OutboundMessageSelectorInterface`](#class-outboundmessageselectorinterface) | Defines admission, selection, registration, credit, retirement, and peer-close transition | No state |
 | [`WireMessageEncoderInterface`](#class-wiremessageencoderinterface) | Encodes one selected message into an `EncodedTransmissionInterface` | No state |
 | [`WireMessageEncoder`](#class-wiremessageencoder) | Reuses the frame builder while guarding live frame views | Shared builder owner, temporary conversion state |
 | [`EncodedTransmissionInterface`](#class-encodedtransmissioninterface) | Exposes read-only frame and inline-buffer views | No state |
@@ -87,7 +87,8 @@ classDiagram
 
 ##### Sender C++ contract
 The sender requires non-null selector, encoder, and factory dependencies; the active transmission
-factory receives the selected message and sender-owned encoder.
+factory receives the selected message and sender-owned encoder. EventLoop constructs the factory
+after its socket member is initialized.
 
 ```cpp
 class OutboundMessageSender final {
@@ -97,6 +98,7 @@ public:
                           std::unique_ptr<ActiveTransmissionFactoryInterface> make_transmission);
     ~OutboundMessageSender();
     void admit(OutboundMessage&& message);
+    void begin_peer_close() noexcept;
     void register_call(std::uint64_t stream_id);
     std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes);
     void retire_call(std::uint64_t stream_id);
@@ -112,28 +114,50 @@ private:
 ```
 
 ##### Selector contract
-The sender forwards admission, call lifecycle, and credit operations through the
-[selector interface contract](#selector-interface-contract) , without exposing selector state to
+The sender forwards admission, peer-close transition, call lifecycle, and credit operations through
+the [selector interface contract](#selector-interface-contract) , without exposing selector state to
 EventLoop.
+
+```cpp
+void OutboundMessageSender::begin_peer_close() noexcept {
+    selector_->begin_peer_close();
+}
+```
 
 #### Behavior
 
 ##### Admission before transmission
 EventLoop drains the eventfd when reported ready and admits queued messages until the outbound queue
-is empty or a terminal error is stored.
+is empty or a terminal error is stored. The selector discards ordinary messages after peer close
+and retains a `CloseConnection` reply for priority selection.
 
 ##### Outbound queue admission sketch
 Queued messages move into the selector before transmission begins.
 
 ```cpp
-void EventLoop::admit_outbound_messages(bool notification_ready) {
-    if (notification_ready) drain_outbound_notification_until_would_block();
-    OutboundMessage message;
-    while (!has_terminal_error() && outbound_queue_.try_dequeue(message)) {
-        outbound_sender_.admit(std::move(message));
+void EventLoop::dispatch_outbound(bool notification_ready, bool socket_writable) {
+    if (has_terminal_error()) return;
+    try {
+        if (notification_ready) drain_outbound_notification_until_would_block();
+        OutboundMessage message;
+        while (outbound_queue_.try_dequeue(message)) {
+            outbound_sender_.admit(std::move(message));
+        }
+        outbound_sender_.write_until_would_block(socket_writable);
+    } catch (const std::system_error& error) {
+        store_first_error({"IO_ERROR", error.what()});
+    } catch (const std::exception& error) {
+        store_first_error({"INTERNAL_ERROR", error.what()});
+    } catch (...) {
+        store_first_error({"INTERNAL_ERROR", "unknown outbound failure"});
     }
 }
 ```
+
+Notification draining, queue dequeueing, sender admission, and writing share this terminal-error
+boundary. If admission fails, the catch path stores the first error and no write is attempted. The
+sender retains an active would-block transmission; after peer close it resumes that frame to
+completion before requesting another selection.
 
 ##### Select and write until blocked
 The sender tries a newly selected transmission immediately, resumes an existing transmission only on
@@ -220,8 +244,8 @@ classDiagram
 #### Interfaces
 
 ##### Selector operations
-The production selector implements registration, admission, credit, one-message selection, and
-retirement operations.
+The production selector implements registration, admission, peer-close transition, credit,
+one-message selection, and retirement operations.
 
 ```cpp
 class OutboundMessageSelectorInterface {
@@ -229,6 +253,7 @@ public:
     virtual ~OutboundMessageSelectorInterface() = default;
     virtual void register_call(std::uint64_t stream_id) = 0;
     virtual void admit(OutboundMessage&& message) = 0;
+    virtual void begin_peer_close() noexcept = 0;
     virtual std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes) = 0;
     virtual std::optional<SelectedOutbound> next() = 0;
     virtual void retire_call(std::uint64_t stream_id) = 0;
@@ -839,26 +864,9 @@ and the transmission handoff; the factory binds the socket to the active transmi
 ## Behavior
 
 ### EventLoop outbound failure conversion
-EventLoop stores the first non-would-block outbound failure as `ErrorInfo` and stops ordinary socket
-work.
-
-#### Outbound dispatch error sketch
-The sender propagates non-would-block failures to this boundary.
-
-```cpp
-void EventLoop::write_outbound_until_would_block(bool socket_writable) {
-    if (has_terminal_error()) return;
-    try {
-        outbound_sender_.write_until_would_block(socket_writable);
-    } catch (const std::system_error& error) {
-        store_first_error({"IO_ERROR", error.what()});
-    } catch (const std::exception& error) {
-        store_first_error({"INTERNAL_ERROR", error.what()});
-    } catch (...) {
-        store_first_error({"INTERNAL_ERROR", "unknown outbound failure"});
-    }
-}
-```
+The [outbound dispatch boundary](#outbound-queue-admission-sketch) stores the first failure from
+notification draining, queue admission, encoding, conversion, slicing, factory creation, or
+non-would-block socket writes as `ErrorInfo` and stops ordinary socket work.
 
 ## Cross-cutting concepts and decisions
 

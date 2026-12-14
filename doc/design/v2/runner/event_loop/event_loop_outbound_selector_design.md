@@ -94,6 +94,7 @@ public:
                             CallOutboundStateFactory make_call_state);
     void register_call(std::uint64_t stream_id) override;
     void admit(OutboundMessage&& message) override;
+    void begin_peer_close() noexcept override;
     std::uint32_t add_peer_credit(std::uint64_t stream_id, std::uint32_t bytes) override;
     std::optional<SelectedOutbound> next() override;
     void retire_call(std::uint64_t stream_id) override;
@@ -105,6 +106,7 @@ private:
     std::unordered_map<std::uint64_t, std::unique_ptr<CallOutboundStateInterface>> calls_;
     std::deque<ControlMessage> stream_zero_controls_;
     SendReadyCallQueue ready_calls_;
+    bool peer_close_received_{};
 };
 ```
 
@@ -134,9 +136,12 @@ selected state for one message, and requeues a state with another candidate at t
 
 [Mermaid source](diagrams/event_loop_outbound_next_sequence.mmd)
 
-##### CloseConnection barrier
-A stream-0 `CloseConnection` waits until every previously accepted call state has no pending work,
-while ready calls continue to receive service; sustained ordinary stream-0 traffic can delay calls.
+##### CloseConnection barrier and peer-close response
+An initiating stream-0 `CloseConnection` waits until previously accepted call states have no pending
+work. After receiving a peer `CloseConnection`, the selector drops ordinary outbound messages,
+ignores the drain barrier for the reply, and selects the stream-0 `CloseConnection` reply as soon as
+any already-started frame completes. No new ordinary frame starts after peer close. In a simultaneous
+close, the received message completes the exchange and no second reply is admitted.
 
 #### Cross-cutting concepts and decisions
 
@@ -156,8 +161,9 @@ and a selection attempt examines no more IDs than were ready when it began.
 
 ##### Selector verification
 Tests use a real selector with mock call states to cover factory configuration, stream-0 priority,
-close barriers, round-robin order, duplicate suppression, blocked candidates, retirement, and
-selected-state calls.
+close barriers, peer-close suppression and reply priority despite credit-blocked batches, round-robin
+order, duplicate suppression, blocked candidates, retirement, and selected-state calls. EventLoop
+dispatch scenarios also cover completing a partially written ordinary frame before the close reply.
 
 ### Class: CallOutboundStateInterface
 

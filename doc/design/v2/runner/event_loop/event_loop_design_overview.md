@@ -98,8 +98,9 @@ classDiagram
 
 ##### EventLoop C++ contract
 The public operations delegate inbound waiting and draining to
-`InboundMessageQueueInterface`, while readiness operations expose the scheduler contract and the
-constructor transfers ownership of the socket, transport components, and inbound queue interface.
+`InboundMessageQueueInterface`, while readiness operations expose the scheduler contract. The
+constructor takes the selector and encoder dependencies; it constructs the sender and its
+socket-bound transmission factory only after taking ownership of the socket.
 
 ```cpp
 class EventLoop final : public EventLoopInterface {
@@ -107,7 +108,8 @@ public:
     EventLoop(socket::Socket socket,
               WaitableQueue<SpscQueue<OutboundMessage>> outbound_queue,
               std::unique_ptr<InboundMessageQueueInterface> inbound_message_queue,
-              OutboundMessageSender outbound_sender,
+              std::unique_ptr<OutboundMessageSelectorInterface> outbound_selector,
+              std::unique_ptr<WireMessageEncoderInterface> encoder,
               InboundMessageReceiver inbound_receiver);
 
     BackgroundThreadResult wait_until(
@@ -125,11 +127,30 @@ private:
     WaitableQueue<SpscQueue<OutboundMessage>> outbound_queue_;
     std::unique_ptr<InboundMessageQueueInterface> inbound_message_queue_;
     InboundMessageReceiver inbound_receiver_;
+    // Constructed after socket_; its factory borrows socket_.
     OutboundMessageSender outbound_sender_;
     std::optional<ErrorInfo> first_terminal_error_; // Scheduler thread only.
     bool peer_close_received_{}; // Scheduler thread only.
     // Scheduler-thread-only inbound schema, deadline, and close-exchange state.
 };
+```
+
+The constructor initializes `socket_` before constructing `outbound_sender_`, so its
+`SocketActiveTransmissionFactory` borrows the EventLoop-owned socket:
+
+```cpp
+EventLoop::EventLoop(socket::Socket socket,
+                     WaitableQueue<SpscQueue<OutboundMessage>> outbound_queue,
+                     std::unique_ptr<InboundMessageQueueInterface> inbound_message_queue,
+                     std::unique_ptr<OutboundMessageSelectorInterface> outbound_selector,
+                     std::unique_ptr<WireMessageEncoderInterface> encoder,
+                     InboundMessageReceiver inbound_receiver)
+    : socket_(std::move(socket)),
+      outbound_queue_(std::move(outbound_queue)),
+      inbound_message_queue_(std::move(inbound_message_queue)),
+      inbound_receiver_(std::move(inbound_receiver)),
+      outbound_sender_(std::move(outbound_selector), std::move(encoder),
+                       std::make_unique<SocketActiveTransmissionFactory>(socket_)) {}
 ```
 
 ##### Inbound queue delegation
@@ -159,8 +180,9 @@ std::vector<WaitableDescriptor> EventLoop::descriptor_snapshot() const {
 
 ##### Readiness dispatch order
 Dispatch handles fatal socket errors first, reads and publishes complete inbound messages before
-admitting outbound work, then writes until the socket blocks or no message is selectable; continuous
-readable input can delay outbound work.
+admitting outbound work, then writes until the socket blocks or no message is selectable. After a
+peer close, the selector admits only a close reply and lets any already-started frame finish before
+selecting that reply; continuous readable input can delay outbound work.
 
 ```cpp
 void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
@@ -171,15 +193,15 @@ void EventLoop::dispatch_ready_events(std::span<const EpollReadyEvent> events) {
     if (!has_terminal_error() && (ready.socket_readable || ready.socket_hangup)) {
         receive_inbound_until_block_or_terminal();
     }
-    admit_outbound_messages(ready.outbound_notification);
-    write_outbound_until_would_block(ready.socket_writable);
+    dispatch_outbound(ready.outbound_notification, ready.socket_writable);
     finish_dispatch();
 }
 ```
 
 ##### Dispatch finalization
 Finalization publishes the first terminal error, stops after the close exchange completes, and
-rechecks transport deadlines and outbound work.
+rechecks transport deadlines and outbound work. A received peer close suppresses ordinary outbound
+admission and selection while allowing a partially written frame and the close reply to complete.
 
 ```cpp
 void EventLoop::finish_dispatch() {

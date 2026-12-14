@@ -6,11 +6,16 @@ sequenceDiagram
     participant T as ActiveTransmissionInterface
     participant E as WireMessageEncoderInterface
 
-    Note over L,F: SocketActiveTransmissionFactory implements F and binds EventLoop's borrowed Socket
+    Note over L,F: EventLoop constructs the sender and socket-bound factory after taking ownership of its Socket
+    Note over G,T: A prior dispatch may leave an active frame retained after WouldBlock
+    opt Peer CloseConnection received
+        L->>G: begin_peer_close()
+        G->>S: begin_peer_close()
+    end
     L->>G: write_until_would_block(socket_writable)
-    loop until no message is selectable or the socket would block
+    loop resume an active transmission, then select until blocked or no message is selectable
         G->>S: next()
-        alt message selected
+        alt ordinary message selected before peer close
             S-->>G: SelectedOutbound
             G->>F: create(SelectedOutbound, encoder)
             F->>T: construct(SelectedOutbound, encoder)
@@ -24,6 +29,15 @@ sequenceDiagram
             else socket would block
                 T-->>G: WouldBlock
             end
+        else peer close received and active frame completed
+            S-->>G: CloseConnection reply
+            G->>F: create(CloseConnection, encoder)
+            F->>T: construct(CloseConnection, encoder)
+            T->>E: encode(CloseConnection)
+            E-->>T: unique_ptr<const EncodedTransmissionInterface>
+            F-->>G: ActiveTransmissionInterface
+            G->>T: continue_write()
+            T-->>G: Complete
         else no message selected
             S-->>G: none
         end

@@ -344,7 +344,10 @@ void EventLoop::process_inbound_message(InboundMessage message) {
         }
     }
     if (message.is_close_call()) outbound_sender_.retire_call(message.stream_id());
-    if (message.is_close_connection()) peer_close_received_ = true;
+    if (message.is_close_connection()) {
+        peer_close_received_ = true;
+        outbound_sender_.begin_peer_close();
+    }
     publish_inbound(std::move(message), allowance);
 }
 ```
