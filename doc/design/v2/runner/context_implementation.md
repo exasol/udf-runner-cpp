@@ -1,181 +1,313 @@
-# Context Implementation Design
+# Context Implementation
 
-## Purpose and boundary
+## Context and goals
 
-This document describes the internal implementation of the worker-facing `Context` defined in
-[context_interface.md](context_interface.md). It does not change the worker-facing API and does not expose queues,
-eventfds, sockets, or background threads to the worker.
+### Purpose
+The implementation owns connection-scoped protocol state, dispatches complete messages to logical streams, and coordinates worker operations with Background I/O.
 
-Context communicates with socket I/O through `BackgroundThreadInterface`. It owns worker-side stream routing and
-lifecycle state; the event loop, queue ownership and semantics, readiness handling, and scheduling are specified in the
-[background-thread design](background_thread_design.md). This document refers to that boundary without restating its
-implementation.
+### Scope
+This specification defines the internal `ContextState` and `StreamRegistry` responsibilities, their routing and lifecycle behavior, and context construction. The [Context interface](context_interface.md) is authoritative for worker-visible contracts.
 
-## Context construction
+## Constraints and strategy
 
-The endpoint role is a required, strongly typed construction setting rather
-than a worker-facing option or a value inferred from the first message. The
-`Runner` constructs its `ContextManager` with `EndpointRole::Server`, because
-accepted UDFRunner connections always act as the protocol `Server`.
-`ContextManager` passes that value into each `ContextImpl`, which initializes
-its stream registry with the same immutable role:
+### Endpoint-role configuration
+`ContextManager` supplies an immutable `EndpointRole` to each context. Production accepted connections use `Server`; tests may construct either role to check allocation and peer ownership.
 
-```text
-Runner
-  -> ContextManager(endpoint_role = Server)
-       -> create(connected_socket)
-            -> ContextImpl(endpoint_role)
-                 -> StreamRegistry(endpoint_role)
+## Structure
+
+### Component relationships
+The [Context component relationships](context.md#context-component-relationships) show how `ContextImpl`, `ContextState`, `StreamRegistry`, and Background I/O are connected.
+
+### Class: ContextState
+
+#### Context and goals
+
+##### Responsibility
+`ContextState` is the connection lifetime anchor for logical stream state, background operations, and the first terminal cause.
+
+#### Constraints and strategy
+
+##### Weak handle lifetime
+`ContextImpl` owns the state strongly while `Call` handles use weak references, so handles can safely outlive the connection without retaining it.
+
+#### Structure
+
+##### Owned state
+`ContextState` owns `StreamRegistry`, `BackgroundThreadInterface`, the lifecycle state, and terminal diagnostics.
+
+```mermaid
+classDiagram
+  class ContextState
+  class StreamRegistry
+  class BackgroundThreadInterface
+  class ContextLifecycle
+  ContextState *-- StreamRegistry
+  ContextState *-- BackgroundThreadInterface
+  ContextState *-- ContextLifecycle
 ```
 
-Use an internal `enum class EndpointRole { Client, Server }` with no implicit
-default, so every context-construction path states its role. The current
-production setup has one fixed `Server` setting and needs no runtime flag or
-protocol negotiation. Tests can construct contexts for either role to verify
-ID allocation and parity checks. If a future product creates both client and
-server connections, it can configure the corresponding `ContextManager`
-explicitly without changing the worker-facing `Context` API.
+#### Interfaces
 
-### Dispatcher interaction
+##### Internal operations
+The state resolves stream handles, validates worker operations, dispatches inbound batches, and delegates accepted messages and shutdown to Background I/O.
 
-Context dispatches each inbound verified message to the logical stream identified by its `stream_id()`. It checks
-context-owned pending messages before waiting for more input, then checks them again after new messages have been
-routed. The background-thread boundary and its wait contract are specified in the
-[background-thread design](background_thread_design.md).
+#### Behavior
 
-A timeout applies to the current worker operation and does not consume a message that arrives later. A terminal result
-ends the operation with the corresponding Context status. Global readiness operations use the same dispatch logic but
-leave routed messages in their per-stream pending lists.
+##### Terminal transition
+The state transitions one way from `Active` to a closing or failed state and then `Closed`; the first terminal cause remains the result returned to workers.
 
-Worker send operations validate builders and Context state before transferring accepted messages across the
-background-thread boundary. A successful transfer accepts the message but does not report socket-write completion.
-The dedicated design specifies transfer mechanics and ownership at that boundary.
+##### Context destruction
+Destruction requests bounded Background I/O shutdown, releases pending views, and closes state; an already latched transport failure skips a close exchange and remains available for diagnostics.
 
-### Multiplexing and logical stream dispatch
+#### Cross-cutting concepts and decisions
 
-The context-owned call registry tracks active streams and the high-water state described in
-[stream management](stream_management.md#close-and-id-lifetime). The close-pending transition and the point at which
-the registry releases a call are defined in the [call-close rules](stream_management.md#call-close-ordering).
+##### Queue boundary
+The state is the sole consumer of inbound batches and sole producer of outbound batches at the worker boundary; Background I/O never calls worker code or touches stream registry state.
 
-`close_connection` starts context shutdown and is retained in the control-stream pending list for one-time delivery;
-ordinary traffic is not routed after shutdown begins. `close_call` remains part of its call's pending message and
-follows the ordering defined in the
-[stream-management call-close rules](stream_management.md#call-close-ordering).
+#### Quality and risks
 
-`accept_call()` removes the next opening call from the context's unaccepted-call state and returns a `Call` bound to
-its stream ID. `Call::receive()` and `ControlStream::receive()` inspect their own pending messages and return only
-messages for their selected logical stream. Messages for different streams may be interleaved, but they preserve FIFO
-order within each stream. The background-thread design specifies how inbound messages reach this dispatcher.
+##### Serialized access
+All state and registry operations run on the context's owning worker thread, avoiding concurrent mutation of per-stream pending sequences.
 
-## Background-thread boundary
+### Class: StreamRegistry
 
-The background thread's interface, queue ownership and types, message transfer, event loop, readiness handling,
-scheduling, and transport lifecycle are specified in the
-[background-thread design](background_thread_design.md). Context depends on that contract for accepted outbound
-messages, inbound availability, terminal results, and shutdown. Those mechanics are not specified here.
+#### Context and goals
 
-## Storage and views
+##### Responsibility
+`StreamRegistry` tracks the control stream, live call streams, unaccepted calls, pending messages, and stream-ID high-water state for one context.
 
-Worker-facing message views retain their verified storage and Arrow ownership for their documented lifetime. Receiving
-later messages does not invalidate an earlier view or wrapper. Storage verification and transfer across the
-background-thread boundary are specified in the [background-thread design](background_thread_design.md).
+#### Constraints and strategy
 
-## Terminal state
+##### Protocol ownership rules
+The registry applies the endpoint ownership and ID-reuse rules from the protocol's [Stream Ownership section](../protocol/low_level/protocol.md#stream-ownership) without defining a second wire-level rule set.
 
-Context maintains a lifecycle state:
+#### Structure
 
-```text
-Active
-ClosingByWorker
-ClosingByPeer
-Failed
-Closed
+##### Stream state
+The registry stores one `CallState` per live call and per-stream FIFO queues, plus the ordered unaccepted-call IDs and control pending sequence.
+
+##### Dispatch relationships
+`ContextState` drains inbound batches and asks `StreamRegistry` to route each complete view. The
+registry owns per-call queues and reports whether a view was routed, discarded as delayed traffic,
+or requires a protocol error or connection shutdown.
+
+```mermaid
+classDiagram
+  class ContextState
+  class BackgroundThreadInterface
+  class StreamRegistry {
+    +reserve_local_stream_id()
+    +dispatch(InboundMessage)
+    +take_call_message(stream_id)
+    +take_control_message()
+    +mark_local_close_accepted(stream_id)
+  }
+  class CallState {
+    pending_messages
+    local_close_accepted
+    peer_close_received
+  }
+  class DispatchResult {
+    Routed
+    Discarded
+    ProtocolError
+    ConnectionShutdown
+  }
+  ContextState --> BackgroundThreadInterface : drains batches and waits
+  ContextState *-- StreamRegistry
+  StreamRegistry *-- "0..*" CallState
+  StreamRegistry ..> DispatchResult : returns
 ```
 
-After a background transport or protocol failure, Context records the first terminal error, rejects later worker
-operations, and returns the corresponding terminal `Result`. The background-thread design specifies how failure is
-reported across the interface.
+#### Interfaces
 
-The terminal operation statuses distinguish at least:
+##### Internal registry operations
+The registry reserves local IDs, accepts peer openings, routes complete views, takes pending messages, and retires calls after terminal delivery.
+
+#### Behavior
+
+##### Inbound dispatch
+The registry first validates view kind and stream ID, routes stream `0` to control, routes active call traffic in FIFO order, admits only a valid peer opening on a new peer-owned ID, discards delayed traffic for retired IDs, and reports other invalid combinations as protocol errors.
+
+##### Stream close ordering
+A peer close view is queued after earlier messages and marks the peer side closed; subsequent messages for that call are discarded, and the call state is removed only after the terminal view is consumed.
+
+##### Outbound allocation
+Local IDs advance by the configured endpoint's sequence and are never reused; local close seals sends but retains stream state for inbound messages until peer close or connection termination.
+
+#### Cross-cutting concepts and decisions
+
+##### Stream identity
+Each message view carries its verified `stream_id`; outbound builders are bound to an ID by their creating context handle, so queue metadata does not duplicate that identity.
+
+#### Quality and risks
+
+##### Invalid stream handling
+Control/call view mismatches, openings on local-owned IDs, reused peer IDs, and unexplained IDs beyond the relevant high-water mark fail the connection as protocol errors.
+
+## Implementation sketches
+The sketches illustrate the decisions behind the preceding rules. Container types and error
+helpers are conceptual; protocol ownership and ordering rules remain authoritative in the linked
+protocol specification.
+
+### Local ID reservation
+The configured endpoint starts with its protocol-assigned local ID sequence and advances by two.
+Reserving an ID advances the local high-water mark immediately, so abandoning its opening builder
+does not make the ID reusable.
 
 ```text
-closed
-TransportError
-ProtocolError
+reserve_local_stream_id():
+    if next_local_stream_id is absent:
+        return allocation_failure
+
+    id = next_local_stream_id
+    local_high_water_mark = id
+    if id > UINT64_MAX - 2:
+        next_local_stream_id = absent
+    else:
+        next_local_stream_id = id + 2
+    return id
 ```
 
-Timeout remains a normal non-terminal receive result. It is not converted into a context exception.
-
-State transitions are one-way:
+### Inbound dispatch
+Stream `0` is reserved for control messages. For call messages, active streams accept non-opening
+messages in FIFO order until peer close; inactive IDs are classified by endpoint ownership and
+high-water marks.
 
 ```text
-Active
-  -> ClosingByWorker  (worker close, cancel, or destruction)
-  -> ClosingByPeer    (peer close or EOF)
-  -> Failed           (transport/protocol/queue failure)
+dispatch(view):
+    if view is a control message:
+        if view is null or view.stream_id != 0:
+            return ProtocolError
+        control_pending.push(view)
+        return view.has_close_connection ? ConnectionShutdown : Routed
 
-ClosingByWorker / ClosingByPeer / Failed
-  -> Closed
+    if view is not a call message or view is null or view.stream_id == 0:
+        return ProtocolError
+
+    id = view.stream_id
+    if active_calls contains id:
+        state = active_calls[id]
+        if state.peer_close_received:
+            return Discarded
+        if view.contains_open_call:
+            return ProtocolError
+        state.pending.push(view)
+        if view.contains_close_call:
+            state.peer_close_received = true
+        return Routed
+
+    if id belongs to the local endpoint:
+        if view.contains_open_call or id > local_high_water_mark:
+            return ProtocolError
+        return Discarded  // delayed traffic for a retired local-owned ID
+
+    if id <= peer_high_water_mark:
+        return view.contains_open_call ? ProtocolError : Discarded
+    if not view.contains_open_call:
+        return ProtocolError
+
+    peer_high_water_mark = id
+    active_calls[id] = CallState(pending = [view],
+                                 peer_close_received = view.contains_close_call)
+    unaccepted_call_ids.push(id)
+    return Routed
 ```
 
-The first terminal cause wins. A later close or transport error may be recorded as cleanup information but must not
-replace the original error returned to the worker. Synchronization with background work follows the
-[background-thread contract](background_thread_design.md).
+### Inbound batch handoff
+The background component supplies complete messages; it does not inspect the registry or call handles.
 
-ContextManager publishes a Context only after its background-thread implementation is ready. Startup mechanics and
-startup-failure handling are specified in the [background-thread design](background_thread_design.md).
+```text
+dispatch_inbound_batch():
+    for view in background_thread.dequeue_inbound_messages():
+        outcome = stream_registry.dispatch(view)
+        if outcome == ProtocolError:
+            publish_protocol_error_and_request_shutdown()
+            return
+        if outcome == ConnectionShutdown:
+            publish_connection_shutdown_and_request_shutdown()
+            return
+```
 
-## Worker-initiated close
+### Outbound acceptance
+The call state transition for a local close occurs only after the outbound queue accepts the
+message. Rejection recovers the builder for the caller; earlier accepted messages remain ahead of
+an accepted close in FIFO order.
 
-When the worker requests connection close, Context transitions to `ClosingByWorker`, rejects further operations, and
-submits `CloseConnection` as the terminal connection message. It waits for the close exchange or the absolute shutdown
-deadline. The [background-thread design](background_thread_design.md) specifies message transfer and transport-side
-close handling. After close, worker operations return `ContextClosed`.
+Opening a call registers its reserved ID before enqueueing the opening message. If enqueue fails,
+the registry entry is rolled back, but the ID and high-water mark remain consumed.
 
-The worker should process messages before requesting close if it needs their contents. Context releases undelivered
-inbound views during shutdown rather than exposing them after the close boundary.
+```text
+open_call(opening_builder):
+    if opening_builder is null or not owned_by_context(opening_builder):
+        return InvalidArgument
+    id = opening_builder.stream_id
+    if not opening_builder.contains_open_call:
+        return InvalidArgument
+    if not stream_registry.register_local_call(id, opening_builder.contains_close_call):
+        return InvalidArgument
 
-## Context destruction
+    outbound = wrap(move(opening_builder))
+    if not background_thread.enqueue_outbound_message(outbound):
+        opening_builder = recover_opening_builder(move(outbound))
+        stream_registry.rollback_local_call(id)
+        return enqueue_failure
+    return id
+```
 
-The proposed lifetime anchor is a shared internal `ContextState`. `ContextImpl`
-owns it strongly; `CallImpl` handles hold weak references to it. The state owns
-the `StreamRegistry`, background-thread interface, and terminal lifecycle
-state. Thus a `Call` object may remain allocated after its `Context` is
-destroyed without retaining the connection or dereferencing freed memory.
-`ContextImpl` requests background shutdown before releasing its strong reference; completion and resource release are
-specified in the [background-thread design](background_thread_design.md). A later call operation whose weak reference
-cannot be locked, or whose state is already closed, returns `ContextClosed`.
-The worker-thread contract still requires context destruction to be serialized
-with operations on that context.
+```text
+send_call_message(stream_id, caller_builder):
+    state = stream_registry.find_call_state(stream_id)
+    if state is absent or state.peer_close_received:
+        return PeerClosed
+    if state.local_close_accepted:
+        return ProtocolError
+    if caller_builder is null or not owned_by_context(caller_builder):
+        return InvalidArgument
+    if caller_builder.stream_id != stream_id or caller_builder.contains_open_call:
+        return InvalidArgument
 
-If the context lifetime ends before the worker explicitly sends `CloseConnection`, Context transitions to
-`ClosingByWorker`, rejects new operations, requests bounded background shutdown, releases context-owned pending views,
-and then marks the state closed. The [background-thread design](background_thread_design.md) specifies the close
-exchange and completion behavior.
+    closes_call = caller_builder.contains_close_call
+    outbound = wrap(move(caller_builder))
+    if not background_thread.enqueue_outbound_message(outbound):
+        caller_builder = recover_builder(move(outbound))
+        return enqueue_failure
+    if closes_call:
+        stream_registry.mark_local_close_accepted(stream_id)
+    return accepted
+```
 
-If Context has already received a terminal transport failure, it skips the close request and retains that failure
-for diagnostics.
+## Interfaces
 
-`Context::control_stream()` returns a reference to a context-owned
-`ControlStream` object, so that reference is valid only while the `Context`
-object exists. Its implementation also uses a weak `ContextState` reference;
-changing the public method to return an independently owned handle would be
-required if a caller must retain the `ControlStream` object beyond the
-`Context` lifetime.
+### Background I/O dependency
+Context delegates accepted outbound messages, inbound availability, terminal results, and shutdown to the [Background I/O interface](background_io.md#context-facing-interface).
 
-## Peer-initiated close
+### Worker-facing interface dependency
+The implementation satisfies the [worker-facing Context interface](context_interface.md#worker-facing-interface) while keeping stream IDs and internal state private.
 
-When the background-thread interface reports peer connection closure, Context transitions to `ClosingByPeer`, stops
-accepting ordinary worker operations, and then transitions to `Closed`. The verified peer `CloseConnection` message
-remains available through `ControlStream::receive()` exactly once, after earlier pending control messages; subsequent
-control receives return `ContextClosed`. Later worker send and receive operations return `ContextClosed`. Transport
-handling is specified in the [background-thread design](background_thread_design.md).
+## Behavior
 
-## Ownership and cleanup rules
+### Readiness and stream consumption
+When a selected queue is empty, `ContextState` waits through Background I/O, dispatches complete inbound messages by `stream_id`, and checks the selected queue again.
 
-- A rejected worker send leaves builder and Arrow ownership with the caller.
-- An accepted worker send transfers builder and Arrow ownership across the background-thread boundary.
-- A worker-facing view remains valid for its documented lifetime, independent of later receives.
-- Context releases any undelivered views when it enters terminal shutdown.
-- A received Arrow C-interface object is released exactly once by its owning view or lease.
-- A generated FlatBuffer accessor is never used after its storage lease is released.
+```mermaid
+sequenceDiagram
+  participant W as Worker
+  participant C as ContextState
+  participant R as StreamRegistry
+  participant B as Background I/O
+  W->>C: receive on selected handle
+  C->>R: inspect selected pending sequence
+  alt message already pending
+    R-->>C: next message
+  else no selected message
+    C->>B: wait for inbound availability or deadline
+    B-->>C: inbound batch or terminal result
+    C->>R: dispatch complete messages by stream_id
+    R-->>C: selected message or no message
+  end
+  C-->>W: message, timeout, or terminal result
+```
+
+### Context creation
+`ContextManager::create()` constructs the context with a connected `Connection` and an explicit role, and publishes it only after its Background I/O implementation is ready.

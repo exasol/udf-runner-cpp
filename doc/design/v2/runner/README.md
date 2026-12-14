@@ -1,62 +1,74 @@
 # UDF Runner v2 Design
 
-This directory describes the runner-side architecture for protocol v2. It is a design document set; it does not
-define an implementation or commit to a concrete C++ class layout.
+## Context and goals
 
-The runner is organized into two source-level namespaces:
+### Purpose
+The runner accepts protocol-v2 connections, schedules one worker invocation per connection, and provides a worker-facing context for protocol operations.
 
-1. The API namespace contains the caller-facing C++ contracts.
-2. The Internal namespace owns sockets, accepting, worker scheduling, protocol contexts, and implementation
-   dependencies.
+### Scope
+This design defines runner-side component boundaries, interfaces, ownership, and behavior; the [protocol design](../README.md) remains authoritative for wire-level rules.
 
-`Runner` is the composition root for those components. A runner user transfers a `WorkerFactory` to a production
-factory, which constructs `Runner` and its remaining owned components. Unit tests use the same construction seam with
-owned test doubles.
+## Constraints and strategy
 
-The API namespace must not expose third-party symbols from the Internal namespace. A dependency may cross this
-boundary only when it is vendored into an owned project namespace or uses a well-known interoperable ABI, such as the
-Arrow C Data Interface.
+### API and Internal boundary
+The `exasol::udf::v2::interface` namespace contains caller-facing contracts, while `exasol::udf::v2::internal` contains transport, scheduling, and protocol implementation details; the [layering diagram source](layered_architecture.mmd) and [rendered diagram](layered_architecture.svg) show this boundary.
 
-## Documents
+### Protocol boundary
+The runner validates and implements protocol rules without redefining them; protocol framing and call semantics are linked from the relevant component sections.
 
-- [architecture.md](architecture.md) defines the namespace boundary and component responsibilities.
-- [lifecycle.md](lifecycle.md) defines connection, worker, context, and shutdown lifecycles.
-- [context_interface.md](context_interface.md) defines the worker-facing low-level context, call, and control-stream
-  contract.
-- [context_implementation.md](context_implementation.md) defines Context state, stream dispatch, and worker-visible
-  send, receive, and close behavior.
-- [background_thread_design.md](background_thread_design.md) defines the event loop, its waitable descriptors, and
-  the initial dedicated-thread implementation of `BackgroundThreadInterface`.
-- [background_thread_event_loop_interaction.md](background_thread_event_loop_interaction.md) traces how
-  `BackgroundThreadImpl` schedules and delegates work to `EventLoop`.
-- [allocator_pool_design.md](allocator_pool_design.md) defines the per-Context allocator pool, allocator interfaces,
-  and message-buffer release ownership used by the event loop.
-- [thread_factory_design.md](thread_factory_design.md) defines the internal thread abstraction used for background
-  execution and its standard-library implementations.
-- [stream_management.md](stream_management.md) defines low-level context stream IDs, routing, pending-message
-  ownership, and close behavior.
-- [interface_class_diagram.md](interface_class_diagram.md) documents the abstract worker-facing interfaces and the
-  high-level relationship between those interfaces, their implementations, and generated FlatBuffer objects.
-- [epoll_design.md](epoll_design.md) defines the Linux epoll abstraction and its registration ownership model.
-- [connection_acceptor_design.md](connection_acceptor_design.md) defines transport-neutral connection acceptance
-  and socket ownership handoff.
+## Structure
 
-Mermaid `.mmd` files are the diagram sources of truth. Matching `.svg` files are rendered views linked from the
-documents.
+### Runner components
+The component diagram shows the runner's ownership and dependency flow; each component specification owns the details of its boundary and behavior, and the [Mermaid source](component_relationships.mmd) is the source of truth for the [rendered diagram](component_relationships.svg).
 
-## Relationship to the protocol
+![Runner component relationships](component_relationships.svg)
 
-The runner implements the protocol described in the [v2 protocol design](../README.md). In particular:
+### Component specifications
+The component design and authoritative interface contracts are defined in the linked specifications.
 
-- [protocol.md](../protocol/low_level/protocol.md) defines framing, streams, transport bindings, and close behavior.
-- [call_lifecycle.md](../protocol/low_level/call_lifecycle.md) defines the generic call abstraction.
-- [calls.md](../protocol/high_level/calls.md) defines `Run`, Function operations, and callbacks.
-- [payloads.md](../protocol/high_level/payloads.md) defines JSON and named payload contracts.
+- [Runner](runner.md#purpose)
+- [ConnectionAcceptor](connection_acceptor.md#purpose)
+- [Socket](socket.md#purpose)
+- [Context](context.md#purpose)
+- [Background I/O](background_io.md#purpose)
+- [Allocator pool](allocator_pool.md#purpose)
+- [Thread factory](thread_factory.md#purpose)
+- [Linux epoll](epoll.md#purpose)
+- [Arrow bridge](arrow_bridge.md#purpose)
 
-The runner `Context` is the implementation boundary for those protocol rules. This design does not redefine their
-wire format.
+## Interfaces
 
-## Initial transport
+### Worker-facing API
+Workers interact with `Context`, `Call`, and `ControlStream` through project-owned C++ types and exchange Arrow data through the Arrow C Data Interface; see the [Context API contract](context_interface.md#worker-facing-interface) and [message type contract](context_messages.md).
 
-The first concrete transport is a Unix-domain stream socket. The socket and acceptor contracts are intentionally
-transport-neutral enough to support a future TCP/TLS binding without changing the protocol context contract.
+### Component interfaces
+Components depend on their children through the interfaces documented in the linked component specifications, with ownership transfer stated at each handoff.
+
+## Behavior
+
+### Connection lifecycle
+An accepted connection moves from the acceptor to a worker, then to a context that owns protocol state until close or failure; the [Mermaid source](connection_lifecycle.mmd) is the source of truth for the [rendered lifecycle sequence](connection_lifecycle.svg).
+
+![Connection lifecycle](connection_lifecycle.svg)
+
+### Context and transport behavior
+Context owns worker-visible stream dispatch while background I/O owns socket processing; [Context readiness and stream consumption](context_interface.md#readiness-and-stream-consumption), [internal Context dispatch](context_implementation.md#readiness-and-stream-consumption), and [background read/write ordering](background_io.md#read-and-write-ordering) define their ordering and failure behavior.
+
+### Descriptor ownership
+An accepted connection has one owner through queue submission, worker execution, context creation, and teardown; the [ownership state diagram source](descriptor_ownership.mmd) and [rendered diagram](descriptor_ownership.svg) show those transitions.
+
+## Cross-cutting concepts and decisions
+
+### Ownership and dependency direction
+Ownership transfers from the runner user through composition, acceptance, worker execution, and context creation, while dependencies point from the API boundary into Internal implementations.
+
+### Source of protocol truth
+The [low-level protocol](../protocol/low_level/protocol.md), [call lifecycle](../protocol/low_level/call_lifecycle.md), and [high-level calls](../protocol/high_level/calls.md) define wire and call semantics; runner specifications link to them instead of restating them as runner decisions.
+
+## Quality and risks
+
+### Failure containment
+Each ownership handoff has a corresponding cleanup path, and the runner contains worker failures within the Internal implementation boundary.
+
+### Design consistency
+The component specifications are authoritative for component-specific contracts; cross-file links point to the concern heading that owns each contract or decision.

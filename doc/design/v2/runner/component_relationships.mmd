@@ -1,15 +1,19 @@
 flowchart LR
     User[Runner user] -->|transfers WorkerFactory| Production[Production factory]
-    Production -->|constructs| Runner[Runner\ncomposition root]
+    Production -->|composes| Runner[Runner composition root]
     Runner -->|owns| Factory[WorkerFactory]
-    Runner -->|owns| Acceptor[ConnectionAcceptor\nlistening endpoint]
-    Runner -->|owns| Queue[Reusable worker pool]
+    Runner -->|owns| Acceptor[ConnectionAcceptor]
+    Runner -->|owns| Pool[Reusable worker pool]
     Runner -->|owns| Manager[ContextManager]
-    Acceptor -->|accepted Connection| Queue
-    Factory -->|creates worker| Queue
-    Queue -->|one fd per invocation| Worker[Worker callable]
-    Worker -->|create context| Manager[ContextManager]
-    Manager -->|owns connection context| Context[Protocol Context]
-    Context --> Socket[Socket abstraction]
-    Socket --> Transport[Unix stream socket\nfuture TCP/TLS binding]
-    Context --> V2[Protocol v2 interface]
+    Acceptor -->|accepted Connection| Pool
+    Pool -->|invokes| Worker[Worker]
+    Factory -->|creates execution| Pool
+    Worker -->|create context| Manager
+    Manager -->|publishes ready| Context[Protocol Context]
+    Context -->|uses| Background[Background I/O]
+    Background --> Socket[Socket]
+    Background --> Epoll[Linux epoll]
+    Background --> ThreadFactory[Thread factory]
+    Background --> Allocator[Allocator pool]
+    Worker -->|optional conversion| Arrow[Arrow bridge]
+    Context --> Protocol[Protocol v2]
