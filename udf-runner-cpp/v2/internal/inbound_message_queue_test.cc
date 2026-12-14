@@ -207,7 +207,7 @@ TEST(InboundMessageQueueTest, InjectedClockAdvancesAcrossSubMicrosecondDeadline)
     const auto deadline = std::chrono::steady_clock::time_point{} + std::chrono::seconds{1};
     auto clock_calls    = 0;
     InboundMessageQueueImpl queue{
-        logging_provider, [&] {
+        logging_provider, [&clock_calls, deadline] {
             ++clock_calls;
             return clock_calls == 1 ? deadline - std::chrono::nanoseconds{1} : deadline;
         }};
