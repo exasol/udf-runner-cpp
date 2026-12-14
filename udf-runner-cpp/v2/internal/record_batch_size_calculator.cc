@@ -67,6 +67,8 @@ namespace
         switch (type_id)
         {
             case arrow::Type::BOOL:
+                // Arrow packs booleans into bits, but row budgets use whole bytes. Charge one byte
+                // per row because a single bit cannot be accounted for independently.
                 return 1;
             case arrow::Type::STRING:
                 return row_binary_value_size_bytes<arrow::StringArray>(array, row);
