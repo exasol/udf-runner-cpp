@@ -29,6 +29,7 @@
 
 ## Refactorings
 
+* #189: Moved moodycamel queue wrappers into a dedicated `third_party/moodycamel` subdirectory
 * Disabled Aspect ruleset usage telemetry
 * #170: Restricted borrowed Arrow record-batch access to the RecordBatchAccess friend class
 * #117: Specified pool-safe ownership and conversion between ArrowArrayWrapper and RecordBatchWrapper
