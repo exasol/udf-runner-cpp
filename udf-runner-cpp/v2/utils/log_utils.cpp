@@ -9,8 +9,7 @@ namespace exasol::udf::v2::utils::logging
 namespace
 {
 
-    std::ostream& write_log_prefix(std::ostream& output,
-                                   const std::source_location code_location)
+    std::ostream& write_log_prefix(std::ostream& output, const std::source_location code_location)
     {
         return output << "['" << code_location.function_name() << "':" << code_location.line()
                       << " threadId=" << std::this_thread::get_id() << "]: ";

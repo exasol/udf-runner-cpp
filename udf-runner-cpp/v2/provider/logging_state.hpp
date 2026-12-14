@@ -44,7 +44,7 @@ private:
         CommitLease(const CommitLease&)            = delete;
         CommitLease& operator=(const CommitLease&) = delete;
         CommitLease(CommitLease&& other) noexcept;
-        CommitLease& operator=(CommitLease&&)      = delete;
+        CommitLease& operator=(CommitLease&&) = delete;
 
     private:
         LogState* state;
@@ -54,8 +54,8 @@ private:
     void end_commit();
 
     const LogFilter filter;
-    std::atomic<bool> closed = false;
-    std::atomic<std::size_t> active_commits = 0;
+    std::atomic<bool> closed                  = false;
+    std::atomic<std::size_t> active_commits   = 0;
     std::atomic<std::size_t> accepted_records = 0;
     BlockingMpmcQueue<LogItem> queue;
 };

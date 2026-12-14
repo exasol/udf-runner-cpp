@@ -15,10 +15,10 @@
 namespace
 {
 
-using exasol::udf::v2::provider::logging::LoggingProvider;
-using exasol::udf::v2::provider::logging::LogFilter;
-using exasol::udf::v2::provider::logging::LogLevel;
 using exasol::udf::v2::provider::logging::create_log_filter_from_environment;
+using exasol::udf::v2::provider::logging::LogFilter;
+using exasol::udf::v2::provider::logging::LoggingProvider;
+using exasol::udf::v2::provider::logging::LogLevel;
 namespace log_utils = exasol::udf::v2::utils::logging;
 
 class ScopedLogLevel final
@@ -179,7 +179,7 @@ std::string capture_messages(LogFilter filter)
     const auto location = std::source_location::current();
     testing::internal::CaptureStderr();
     {
-        LoggingProvider provider(std::move(filter));
+        LoggingProvider provider(filter);
         log_utils::log_error(provider, "error message", location);
         log_utils::log_warning(provider, "warning message", location);
         log_utils::log_notice(provider, "notice message", location);

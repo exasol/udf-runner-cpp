@@ -10,6 +10,7 @@
 #include <optional>
 #include <streambuf>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -20,13 +21,29 @@ namespace exasol::udf::v2::provider::logging
 
 namespace
 {
-    struct ThreadLocalLogStream final
+    class ThreadLocalLogStream final
     {
+    public:
         ThreadLocalLogStream(std::shared_ptr<LogState> state, const LogSeverity severity)
-            : state(std::move(state)), severity(severity), buffer(*this->state, severity), stream(&buffer)
+            : state(std::move(state)),
+              severity(severity),
+              buffer(*this->state, severity),
+              stream(&buffer)
         {
         }
 
+        [[nodiscard]] bool matches(const std::shared_ptr<LogState>& other_state,
+                                   const LogSeverity other_severity) const
+        {
+            return this->state == other_state && this->severity == other_severity;
+        }
+
+        [[nodiscard]] std::ostream& output()
+        {
+            return this->stream;
+        }
+
+    private:
         std::shared_ptr<LogState> state;
         LogSeverity severity;
         QueueStreamBuf buffer;
@@ -39,30 +56,30 @@ namespace
         thread_local std::vector<std::unique_ptr<ThreadLocalLogStream>> streams;
         for (const auto& candidate : streams)
         {
-            if (candidate->state == state && candidate->severity == severity)
+            if (candidate->matches(state, severity))
             {
-                return candidate->stream;
+                return candidate->output();
             }
         }
 
         streams.push_back(std::make_unique<ThreadLocalLogStream>(state, severity));
-        return streams.back()->stream;
+        return streams.back()->output();
     }
 
     const char* severity_label(const LogSeverity severity)
     {
         switch (severity)
         {
-        case LogSeverity::Error:
-            return "ERROR";
-        case LogSeverity::Warning:
-            return "WARNING";
-        case LogSeverity::Notice:
-            return "NOTICE";
-        case LogSeverity::Debug:
-            return "DEBUG";
-        case LogSeverity::Verbose:
-            return "VERBOSE";
+            case LogSeverity::Error:
+                return "ERROR";
+            case LogSeverity::Warning:
+                return "WARNING";
+            case LogSeverity::Notice:
+                return "NOTICE";
+            case LogSeverity::Debug:
+                return "DEBUG";
+            case LogSeverity::Verbose:
+                return "VERBOSE";
         }
         std::terminate();
     }
@@ -100,9 +117,9 @@ namespace
 
     [[noreturn]] void terminate_after_stop_enqueue_failure()
     {
-        static constexpr char message[] =
+        constexpr std::string_view message =
             "fatal: logging shutdown signal could not be enqueued\n";
-        static_cast<void>(std::fwrite(message, 1, sizeof(message) - 1, stderr));
+        static_cast<void>(std::fwrite(message.data(), 1, message.size(), stderr));
         static_cast<void>(std::fflush(stderr));
         std::terminate();
     }
@@ -116,18 +133,19 @@ namespace
         }
         switch (value[0])
         {
-        case '2':
-            return LogLevel::Notice;
-        case '3':
-            return LogLevel::Debug;
-        case '4':
-            return LogLevel::Verbose;
-        case '1':
-        default:
-            return LogLevel::Error;
+            case '2':
+                return LogLevel::Notice;
+            case '3':
+                return LogLevel::Debug;
+            case '4':
+                return LogLevel::Verbose;
+            case '1':
+            default:
+                return LogLevel::Error;
         }
     }
 
+#ifdef NDEBUG
     class NullBuffer final : public std::streambuf
     {
     protected:
@@ -143,6 +161,7 @@ namespace
         thread_local std::ostream stream(&buffer);
         return stream;
     }
+#endif
 
 } // namespace
 
@@ -154,15 +173,15 @@ bool LogFilter::allows(const LogSeverity severity) const
 {
     switch (severity)
     {
-    case LogSeverity::Error:
-    case LogSeverity::Warning:
-        return true;
-    case LogSeverity::Notice:
-        return this->level >= LogLevel::Notice;
-    case LogSeverity::Debug:
-        return this->level >= LogLevel::Debug;
-    case LogSeverity::Verbose:
-        return this->level >= LogLevel::Verbose;
+        case LogSeverity::Error:
+        case LogSeverity::Warning:
+            return true;
+        case LogSeverity::Notice:
+            return this->level >= LogLevel::Notice;
+        case LogSeverity::Debug:
+            return this->level >= LogLevel::Debug;
+        case LogSeverity::Verbose:
+            return this->level >= LogLevel::Verbose;
     }
     return false;
 }
@@ -173,7 +192,7 @@ LogFilter create_log_filter_from_environment()
 }
 
 LoggingProvider::LoggingProvider(LogFilter filter)
-    : state(std::make_shared<LogState>(std::move(filter))), writer(writer_loop, state)
+    : state(std::make_shared<LogState>(filter)), writer(writer_loop, state)
 {
 }
 

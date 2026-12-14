@@ -11,8 +11,8 @@ namespace
 {
 
 using exasol::udf::v2::provider::logging::LogFilter;
-using exasol::udf::v2::provider::logging::LogLevel;
 using exasol::udf::v2::provider::logging::LoggingProvider;
+using exasol::udf::v2::provider::logging::LogLevel;
 
 TEST(LoggingProviderAsyncTest, DrainsRecordsBeforeDestructionReturns)
 {
@@ -44,9 +44,8 @@ TEST(LoggingProviderAsyncTest, EmitsCompleteRecordsFromConcurrentProducers)
         producers.reserve(producer_count);
         for (int producer = 0; producer < producer_count; ++producer)
         {
-            producers.emplace_back([&provider, producer] {
-                provider.debug() << "producer-" << producer << '\n';
-            });
+            producers.emplace_back(
+                [&provider, producer] { provider.debug() << "producer-" << producer << '\n'; });
         }
         for (std::thread& producer : producers)
         {
@@ -57,8 +56,7 @@ TEST(LoggingProviderAsyncTest, EmitsCompleteRecordsFromConcurrentProducers)
 
     for (int producer = 0; producer < producer_count; ++producer)
     {
-        EXPECT_NE(output.find("producer-" + std::to_string(producer) + '\n'),
-                  std::string::npos);
+        EXPECT_NE(output.find("producer-" + std::to_string(producer) + '\n'), std::string::npos);
     }
 }
 

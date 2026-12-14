@@ -10,8 +10,8 @@ namespace
 {
 
 using exasol::udf::v2::provider::logging::LogFilter;
-using exasol::udf::v2::provider::logging::LogLevel;
 using exasol::udf::v2::provider::logging::LogItem;
+using exasol::udf::v2::provider::logging::LogLevel;
 using exasol::udf::v2::provider::logging::LogRecord;
 using exasol::udf::v2::provider::logging::LogSeverity;
 using exasol::udf::v2::provider::logging::LogState;

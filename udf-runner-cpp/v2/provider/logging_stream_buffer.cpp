@@ -38,7 +38,7 @@ QueueStreamBuf::int_type QueueStreamBuf::overflow(const int_type character)
         return traits_type::not_eof(character);
     }
     return this->append_character(traits_type::to_char_type(character)) ? character
-                                                                         : traits_type::eof();
+                                                                        : traits_type::eof();
 }
 
 int QueueStreamBuf::sync()

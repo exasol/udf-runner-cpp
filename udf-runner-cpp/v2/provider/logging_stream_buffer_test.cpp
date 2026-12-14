@@ -20,16 +20,27 @@ class RecordingLogRecordSink final : public LogRecordSink
 public:
     [[nodiscard]] bool enqueue(LogRecord record) override
     {
-        if (this->fail_enqueue)
+        if (this->fail_enqueue_)
         {
             return false;
         }
-        this->records.push_back(std::move(record));
+        this->records_.push_back(std::move(record));
         return true;
     }
 
-    std::vector<LogRecord> records;
-    bool fail_enqueue = false;
+    [[nodiscard]] const std::vector<LogRecord>& records() const
+    {
+        return this->records_;
+    }
+
+    void set_fail_enqueue(const bool value)
+    {
+        this->fail_enqueue_ = value;
+    }
+
+private:
+    std::vector<LogRecord> records_;
+    bool fail_enqueue_ = false;
 };
 
 TEST(QueueStreamBufTest, CommitsNewlineTerminatedTextWithoutDelimiter)
@@ -40,9 +51,9 @@ TEST(QueueStreamBufTest, CommitsNewlineTerminatedTextWithoutDelimiter)
 
     stream << "received frame\n";
 
-    ASSERT_EQ(sink.records.size(), 1U);
-    EXPECT_EQ(sink.records[0].severity, LogSeverity::Debug);
-    EXPECT_EQ(sink.records[0].text, "received frame");
+    ASSERT_EQ(sink.records().size(), 1U);
+    EXPECT_EQ(sink.records()[0].severity, LogSeverity::Debug);
+    EXPECT_EQ(sink.records()[0].text, "received frame");
 }
 
 TEST(QueueStreamBufTest, SplitsBulkWriteAtEveryNewline)
@@ -53,10 +64,10 @@ TEST(QueueStreamBufTest, SplitsBulkWriteAtEveryNewline)
 
     stream << "first\nsecond\nthird\n";
 
-    ASSERT_EQ(sink.records.size(), 3U);
-    EXPECT_EQ(sink.records[0].text, "first");
-    EXPECT_EQ(sink.records[1].text, "second");
-    EXPECT_EQ(sink.records[2].text, "third");
+    ASSERT_EQ(sink.records().size(), 3U);
+    EXPECT_EQ(sink.records()[0].text, "first");
+    EXPECT_EQ(sink.records()[1].text, "second");
+    EXPECT_EQ(sink.records()[2].text, "third");
 }
 
 TEST(QueueStreamBufTest, RetainsTextUntilFlush)
@@ -66,12 +77,12 @@ TEST(QueueStreamBufTest, RetainsTextUntilFlush)
     std::ostream stream(&buffer);
 
     stream << "partial";
-    EXPECT_TRUE(sink.records.empty());
+    EXPECT_TRUE(sink.records().empty());
 
     stream << std::flush;
 
-    ASSERT_EQ(sink.records.size(), 1U);
-    EXPECT_EQ(sink.records[0].text, "partial");
+    ASSERT_EQ(sink.records().size(), 1U);
+    EXPECT_EQ(sink.records()[0].text, "partial");
 }
 
 TEST(QueueStreamBufTest, CommitsPendingTextWhenBufferIsDestroyed)
@@ -84,8 +95,8 @@ TEST(QueueStreamBufTest, CommitsPendingTextWhenBufferIsDestroyed)
         stream << "partial";
     }
 
-    ASSERT_EQ(sink.records.size(), 1U);
-    EXPECT_EQ(sink.records[0].text, "partial");
+    ASSERT_EQ(sink.records().size(), 1U);
+    EXPECT_EQ(sink.records()[0].text, "partial");
 }
 
 TEST(QueueStreamBufTest, CombinesWritesBeforeRecordBoundary)
@@ -96,14 +107,14 @@ TEST(QueueStreamBufTest, CombinesWritesBeforeRecordBoundary)
 
     stream << "first" << " second" << std::endl;
 
-    ASSERT_EQ(sink.records.size(), 1U);
-    EXPECT_EQ(sink.records[0].text, "first second");
+    ASSERT_EQ(sink.records().size(), 1U);
+    EXPECT_EQ(sink.records()[0].text, "first second");
 }
 
 TEST(QueueStreamBufTest, MarksStreamFailedWhenSinkRejectsRecord)
 {
     RecordingLogRecordSink sink;
-    sink.fail_enqueue = true;
+    sink.set_fail_enqueue(true);
     QueueStreamBuf buffer(sink, LogSeverity::Error);
     std::ostream stream(&buffer);
 

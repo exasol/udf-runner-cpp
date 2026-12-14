@@ -11,14 +11,19 @@ namespace exasol::udf::v2::provider::logging
 
 struct LogRecord
 {
-    LogSeverity severity;
+    LogSeverity severity = LogSeverity::Error;
     std::string text;
 };
 
 class LogRecordSink
 {
 public:
-    virtual ~LogRecordSink() = default;
+    LogRecordSink()                                = default;
+    LogRecordSink(const LogRecordSink&)            = delete;
+    LogRecordSink& operator=(const LogRecordSink&) = delete;
+    LogRecordSink(LogRecordSink&&)                 = delete;
+    LogRecordSink& operator=(LogRecordSink&&)      = delete;
+    virtual ~LogRecordSink()                       = default;
 
     [[nodiscard]] virtual bool enqueue(LogRecord record) = 0;
 };
@@ -33,6 +38,10 @@ class QueueStreamBuf final : public std::streambuf
 {
 public:
     QueueStreamBuf(LogRecordSink& sink, LogSeverity severity);
+    QueueStreamBuf(const QueueStreamBuf&)            = delete;
+    QueueStreamBuf& operator=(const QueueStreamBuf&) = delete;
+    QueueStreamBuf(QueueStreamBuf&&)                 = delete;
+    QueueStreamBuf& operator=(QueueStreamBuf&&)      = delete;
     ~QueueStreamBuf() override;
 
 protected:

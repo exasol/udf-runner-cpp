@@ -73,6 +73,10 @@ class LoggingProvider final : public LoggingProviderIf
 {
 public:
     explicit LoggingProvider(LogFilter filter);
+    LoggingProvider(const LoggingProvider&)            = delete;
+    LoggingProvider& operator=(const LoggingProvider&) = delete;
+    LoggingProvider(LoggingProvider&&)                 = delete;
+    LoggingProvider& operator=(LoggingProvider&&)      = delete;
     ~LoggingProvider() override;
 
     std::ostream& error() override;
