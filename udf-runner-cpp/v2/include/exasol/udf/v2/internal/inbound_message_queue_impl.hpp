@@ -2,6 +2,7 @@
 
 #include <exasol/udf/v2/blocking_queue.hpp>
 #include <exasol/udf/v2/internal/background_thread_interface.hpp>
+#include <exasol/udf/v2/internal/inbound_message_queue_interface.hpp>
 #include <exasol/udf/v2/provider/logging_provider.h>
 
 #include <chrono>
@@ -14,29 +15,29 @@ namespace exasol::udf::v2::internal
 
 /// Single-producer, single-consumer queue for messages and terminal outcomes
 /// received by a context's background I/O component.
-class InboundMessageQueue final
+class InboundMessageQueueImpl final : public InboundMessageQueueInterface
 {
 public:
-    explicit InboundMessageQueue(provider::logging::LoggingProviderIf& logging_provider);
-    ~InboundMessageQueue() = default;
+    explicit InboundMessageQueueImpl(provider::logging::LoggingProviderIf& logging_provider);
+    ~InboundMessageQueueImpl() override = default;
 
-    InboundMessageQueue(const InboundMessageQueue&)            = delete;
-    InboundMessageQueue& operator=(const InboundMessageQueue&) = delete;
-    InboundMessageQueue(InboundMessageQueue&&)                 = delete;
-    InboundMessageQueue& operator=(InboundMessageQueue&&)      = delete;
+    InboundMessageQueueImpl(const InboundMessageQueueImpl&)            = delete;
+    InboundMessageQueueImpl& operator=(const InboundMessageQueueImpl&) = delete;
+    InboundMessageQueueImpl(InboundMessageQueueImpl&&)                 = delete;
+    InboundMessageQueueImpl& operator=(InboundMessageQueueImpl&&)      = delete;
 
     /// Enqueues a verified message. Ownership transfers only on success.
-    [[nodiscard]] bool enqueue(InboundMessage& message);
+    [[nodiscard]] bool enqueue(InboundMessage& message) override;
 
     /// Enqueues a terminal outcome. The event must be ShutdownRequested.
-    [[nodiscard]] bool enqueue(const BackgroundThreadResult& result);
+    [[nodiscard]] bool enqueue(const BackgroundThreadResult& result) override;
 
     /// Waits for messages or a terminal outcome until an optional deadline.
     [[nodiscard]] BackgroundThreadResult wait_until(
-        std::optional<std::chrono::steady_clock::time_point> deadline);
+        std::optional<std::chrono::steady_clock::time_point> deadline) override;
 
     /// Returns staged and currently available messages in queue order.
-    [[nodiscard]] InboundBatch dequeue_available();
+    [[nodiscard]] InboundBatch dequeue_available() override;
 
 private:
     using EntryValue = std::variant<InboundMessage, BackgroundThreadResult>;

@@ -1,5 +1,5 @@
 #include <exasol/udf/v2/assert.hpp>
-#include <exasol/udf/v2/internal/inbound_message_queue.hpp>
+#include <exasol/udf/v2/internal/inbound_message_queue_impl.hpp>
 #include <exasol/udf/v2/utils/log_utils.h>
 
 #include <chrono>
@@ -11,12 +11,13 @@
 namespace exasol::udf::v2::internal
 {
 
-InboundMessageQueue::InboundMessageQueue(provider::logging::LoggingProviderIf& logging_provider)
+InboundMessageQueueImpl::InboundMessageQueueImpl(
+    provider::logging::LoggingProviderIf& logging_provider)
     : logging_provider_(logging_provider)
 {
 }
 
-bool InboundMessageQueue::enqueue(InboundMessage& message)
+bool InboundMessageQueueImpl::enqueue(InboundMessage& message)
 {
     auto entry = std::make_unique<EntryValue>(std::in_place_index<0>, std::move(message));
     if (queue_.enqueue(std::move(entry)))
@@ -27,14 +28,14 @@ bool InboundMessageQueue::enqueue(InboundMessage& message)
     return false;
 }
 
-bool InboundMessageQueue::enqueue(const BackgroundThreadResult& result)
+bool InboundMessageQueueImpl::enqueue(const BackgroundThreadResult& result)
 {
     EXASOL_UDF_ASSERT(result.event == Event::ShutdownRequested);
     auto entry = std::make_unique<EntryValue>(std::in_place_index<1>, result);
     return queue_.enqueue(std::move(entry));
 }
 
-BackgroundThreadResult InboundMessageQueue::wait_until(
+BackgroundThreadResult InboundMessageQueueImpl::wait_until(
     const std::optional<Clock::time_point> deadline)
 {
     if (terminal_result_.has_value())
@@ -59,7 +60,7 @@ BackgroundThreadResult InboundMessageQueue::wait_until(
     return current_result();
 }
 
-InboundBatch InboundMessageQueue::dequeue_available()
+InboundBatch InboundMessageQueueImpl::dequeue_available()
 {
     collect_available();
     InboundBatch messages;
@@ -67,7 +68,7 @@ InboundBatch InboundMessageQueue::dequeue_available()
     return messages;
 }
 
-void InboundMessageQueue::observe(EntryValue&& entry)
+void InboundMessageQueueImpl::observe(EntryValue&& entry)
 {
     if (std::holds_alternative<InboundMessage>(entry))
     {
@@ -89,8 +90,8 @@ void InboundMessageQueue::observe(EntryValue&& entry)
     }
 }
 
-bool InboundMessageQueue::dequeue_until(const std::optional<Clock::time_point> deadline,
-                                        QueueEntry& entry)
+bool InboundMessageQueueImpl::dequeue_until(const std::optional<Clock::time_point> deadline,
+                                            QueueEntry& entry)
 {
     if (!deadline.has_value())
     {
@@ -119,7 +120,7 @@ bool InboundMessageQueue::dequeue_until(const std::optional<Clock::time_point> d
     }
 }
 
-void InboundMessageQueue::collect_available()
+void InboundMessageQueueImpl::collect_available()
 {
     QueueEntry entry;
     while (queue_.try_dequeue(entry))
@@ -129,7 +130,7 @@ void InboundMessageQueue::collect_available()
     }
 }
 
-BackgroundThreadResult InboundMessageQueue::current_result() const
+BackgroundThreadResult InboundMessageQueueImpl::current_result() const
 {
     if (terminal_result_.has_value())
     {
