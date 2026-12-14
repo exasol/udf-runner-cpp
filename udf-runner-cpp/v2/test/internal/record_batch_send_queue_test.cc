@@ -257,7 +257,7 @@ TEST_F(RecordBatchSendQueueTest, EnqueueConsumesAvailableBudgetUpToBatchSize)
     EXPECT_TRUE(queue().empty());
 }
 
-TEST_F(RecordBatchSendQueueTest, SliceSizesIncludeStringValuesAndLengthPrefixes)
+TEST_F(RecordBatchSendQueueTest, SliceSizesUseStringPayloadBytes)
 {
     arrow::StringBuilder builder;
     ASSERT_TRUE(builder.Append("a").ok());
@@ -271,8 +271,7 @@ TEST_F(RecordBatchSendQueueTest, SliceSizesIncludeStringValuesAndLengthPrefixes)
         arrow::schema({arrow::field("value", arrow::utf8())}), 5, {std::move(array)});
     enqueue(queue(), batch, true);
 
-    expect_slice(queue(), 3, false);
-    expect_slice(queue(), 2, true);
+    expect_slice(queue(), 5, true);
     EXPECT_TRUE(queue().empty());
 }
 

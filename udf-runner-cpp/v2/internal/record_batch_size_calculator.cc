@@ -37,18 +37,13 @@ namespace
     template <typename BinaryArray>
     std::uint64_t row_binary_value_size_bytes(const arrow::Array& array, const std::int64_t row)
     {
-        const auto value_bytes =
-            static_cast<std::uint64_t>(binary_array<BinaryArray>(array).value_length(row));
-        return array.IsNull(row) ? value_bytes : sizeof(std::int32_t) + value_bytes;
+        return static_cast<std::uint64_t>(binary_array<BinaryArray>(array).value_length(row));
     }
 
     template <typename BinaryArray>
     std::uint64_t batch_binary_value_size_bytes(const BinaryArray& array)
     {
-        const auto null_count      = array.null_count();
-        const auto non_null_values = static_cast<std::uint64_t>(array.length() - null_count);
-        const auto value_bytes     = static_cast<std::uint64_t>(array.total_values_length());
-        return value_bytes + non_null_values * sizeof(std::int32_t);
+        return static_cast<std::uint64_t>(array.total_values_length());
     }
 
     std::uint64_t row_value_size_bytes(const arrow::Array& array, const std::int64_t row)

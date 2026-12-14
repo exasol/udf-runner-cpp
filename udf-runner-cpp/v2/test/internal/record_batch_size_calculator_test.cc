@@ -46,7 +46,7 @@ TEST(RecordBatchSizeCalculatorTest, CountsBooleanValues)
     EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 3);
 }
 
-TEST(RecordBatchSizeCalculatorTest, CountsStringEncodedValueSizes)
+TEST(RecordBatchSizeCalculatorTest, CountsStringPayloadBytes)
 {
     arrow::StringBuilder string_builder;
     ASSERT_TRUE(string_builder.Append("x").ok());
@@ -58,10 +58,10 @@ TEST(RecordBatchSizeCalculatorTest, CountsStringEncodedValueSizes)
         arrow::schema({arrow::field("string", arrow::utf8())}), 3, {string_array});
 
     const ArrowRecordBatchSizeCalculator calculator;
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 5);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 1);
     EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 0);
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 2), 4);
-    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 9);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 2), 0);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 1);
 }
 
 TEST(RecordBatchSizeCalculatorTest, ExcludesArrowMetadataBytes)
@@ -75,9 +75,9 @@ TEST(RecordBatchSizeCalculatorTest, ExcludesArrowMetadataBytes)
         arrow::schema({arrow::field("string", arrow::utf8())}), 2, {string_array});
 
     const ArrowRecordBatchSizeCalculator calculator;
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 4);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 0);
     EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 0);
-    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 4);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 0);
 }
 
 TEST(RecordBatchSizeCalculatorTest, RejectsDictionaryTypes)
@@ -107,31 +107,48 @@ TEST(RecordBatchSizeCalculatorTest, RejectsDictionaryTypes)
                  std::invalid_argument);
 }
 
-TEST(RecordBatchSizeCalculatorTest, CountsBinaryAndLargeStringPayloads)
+TEST(RecordBatchSizeCalculatorTest, CountsBinaryPayloadBytes)
 {
     arrow::BinaryBuilder binary_builder;
     ASSERT_TRUE(binary_builder.Append("xy").ok());
     std::shared_ptr<arrow::Array> binary_array;
     ASSERT_TRUE(binary_builder.Finish(&binary_array).ok());
+    const auto batch = arrow::RecordBatch::Make(
+        arrow::schema({arrow::field("binary", arrow::binary())}), 1, {std::move(binary_array)});
 
+    const ArrowRecordBatchSizeCalculator calculator;
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 2);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 2);
+}
+
+TEST(RecordBatchSizeCalculatorTest, CountsLargeStringPayloadBytes)
+{
     arrow::LargeStringBuilder large_string_builder;
     ASSERT_TRUE(large_string_builder.Append("long").ok());
     std::shared_ptr<arrow::Array> large_string_array;
     ASSERT_TRUE(large_string_builder.Finish(&large_string_array).ok());
+    const auto batch =
+        arrow::RecordBatch::Make(arrow::schema({arrow::field("large_string", arrow::large_utf8())}),
+                                 1, {std::move(large_string_array)});
 
+    const ArrowRecordBatchSizeCalculator calculator;
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 4);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 4);
+}
+
+TEST(RecordBatchSizeCalculatorTest, CountsLargeBinaryPayloadBytes)
+{
     arrow::LargeBinaryBuilder large_binary_builder;
     ASSERT_TRUE(large_binary_builder.Append("z").ok());
     std::shared_ptr<arrow::Array> large_binary_array;
     ASSERT_TRUE(large_binary_builder.Finish(&large_binary_array).ok());
-
     const auto batch = arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("binary", arrow::binary()),
-                       arrow::field("large_string", arrow::large_utf8()),
-                       arrow::field("large_binary", arrow::large_binary())}),
-        1, {std::move(binary_array), std::move(large_string_array), std::move(large_binary_array)});
+        arrow::schema({arrow::field("large_binary", arrow::large_binary())}), 1,
+        {std::move(large_binary_array)});
 
     const ArrowRecordBatchSizeCalculator calculator;
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 19);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 1);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 1);
 }
 
 TEST(RecordBatchSizeCalculatorTest, IncludesBinaryBufferBytesForNullRows)
@@ -148,9 +165,9 @@ TEST(RecordBatchSizeCalculatorTest, IncludesBinaryBufferBytesForNullRows)
         arrow::schema({arrow::field("value", arrow::binary())}), 2, {array});
 
     const ArrowRecordBatchSizeCalculator calculator;
-    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 5);
+    EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0), 1);
     EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 1), 3);
-    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 8);
+    EXPECT_EQ(calculator.calculate_batch_value_size_bytes(*batch), 4);
     EXPECT_EQ(calculator.calculate_row_value_size_bytes(*batch, 0) +
                   calculator.calculate_row_value_size_bytes(*batch, 1),
               calculator.calculate_batch_value_size_bytes(*batch));
