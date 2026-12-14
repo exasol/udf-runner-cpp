@@ -90,7 +90,7 @@ public:
 
 private:
     std::shared_ptr<LogState> state;
-    std::thread writer;
+    std::jthread writer;
 };
 
 

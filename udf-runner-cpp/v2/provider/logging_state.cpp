@@ -20,7 +20,7 @@ bool LogState::enqueue(LogRecord record)
     {
         return false;
     }
-    this->accepted_records.fetch_add(1, std::memory_order_release);
+    this->accepted_records.fetch_add(1);
     return true;
 }
 
@@ -41,15 +41,15 @@ void LogState::wait_dequeue(LogItem& item)
 
 std::size_t LogState::close()
 {
-    this->closed.store(true, std::memory_order_release);
+    this->closed.store(true);
 
-    std::size_t active = this->active_commits.load(std::memory_order_acquire);
+    std::size_t active = this->active_commits.load();
     while (active != 0)
     {
-        this->active_commits.wait(active, std::memory_order_acquire);
-        active = this->active_commits.load(std::memory_order_acquire);
+        this->active_commits.wait(active);
+        active = this->active_commits.load();
     }
-    return this->accepted_records.load(std::memory_order_acquire);
+    return this->accepted_records.load();
 }
 
 bool LogState::enqueue_stop(const std::size_t accepted_record_count)
@@ -57,7 +57,7 @@ bool LogState::enqueue_stop(const std::size_t accepted_record_count)
     return this->queue.enqueue(LogItem{Stop{accepted_record_count}});
 }
 
-LogState::CommitLease::CommitLease(LogState& state) : state(&state)
+LogState::CommitLease::CommitLease(LogState& log_state) : state(&log_state)
 {
 }
 
@@ -76,13 +76,13 @@ LogState::CommitLease::CommitLease(CommitLease&& other) noexcept
 
 std::optional<LogState::CommitLease> LogState::try_begin_commit()
 {
-    if (this->closed.load(std::memory_order_acquire))
+    if (this->closed.load())
     {
         return std::nullopt;
     }
 
-    this->active_commits.fetch_add(1, std::memory_order_acquire);
-    if (this->closed.load(std::memory_order_acquire))
+    this->active_commits.fetch_add(1);
+    if (this->closed.load())
     {
         this->end_commit();
         return std::nullopt;
@@ -92,7 +92,7 @@ std::optional<LogState::CommitLease> LogState::try_begin_commit()
 
 void LogState::end_commit()
 {
-    if (this->active_commits.fetch_sub(1, std::memory_order_release) == 1)
+    if (this->active_commits.fetch_sub(1) == 1)
     {
         this->active_commits.notify_all();
     }

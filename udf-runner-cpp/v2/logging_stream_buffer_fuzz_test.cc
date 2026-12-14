@@ -56,7 +56,7 @@ std::vector<std::string> expected_records(const std::string_view input)
     return records;
 }
 
-void fuzz_failure()
+[[noreturn]] void fuzz_failure()
 {
     __builtin_trap();
 }
@@ -70,12 +70,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* const data, const std:
         return 0;
     }
 
-    const std::string_view payload(reinterpret_cast<const char*>(data + 1), size - 1);
+    const auto* const bytes = reinterpret_cast<const std::byte*>(data);
+    const std::string_view payload(reinterpret_cast<const char*>(bytes + 1), size - 1);
     RecordingLogRecordSink sink;
     {
         QueueStreamBuf buffer(sink, LogSeverity::Debug);
         std::ostream stream(&buffer);
-        if ((data[0] & 1U) == 0U)
+        if ((std::to_integer<unsigned int>(bytes[0]) & 1U) == 0U)
         {
             stream.write(payload.data(), static_cast<std::streamsize>(payload.size()));
         }

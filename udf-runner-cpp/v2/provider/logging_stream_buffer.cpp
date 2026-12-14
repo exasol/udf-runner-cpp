@@ -19,6 +19,7 @@ QueueStreamBuf::~QueueStreamBuf()
     }
 }
 
+// NOSONAR: std::streambuf requires this pointer/count virtual override.
 std::streamsize QueueStreamBuf::xsputn(const char* const characters, const std::streamsize count)
 {
     for (std::streamsize index = 0; index < count; ++index)

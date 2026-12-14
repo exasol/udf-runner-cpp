@@ -68,17 +68,18 @@ namespace
 
     const char* severity_label(const LogSeverity severity)
     {
+        using enum LogSeverity;
         switch (severity)
         {
-            case LogSeverity::Error:
+            case Error:
                 return "ERROR";
-            case LogSeverity::Warning:
+            case Warning:
                 return "WARNING";
-            case LogSeverity::Notice:
+            case Notice:
                 return "NOTICE";
-            case LogSeverity::Debug:
+            case Debug:
                 return "DEBUG";
-            case LogSeverity::Verbose:
+            case Verbose:
                 return "VERBOSE";
         }
         std::terminate();
@@ -126,22 +127,23 @@ namespace
 
     LogLevel log_level_from_environment()
     {
+        using enum LogLevel;
         const char* value = std::getenv("UDF_LOG_LEVEL");
         if (value == nullptr || value[0] == '\0' || value[1] != '\0')
         {
-            return LogLevel::Error;
+            return Error;
         }
         switch (value[0])
         {
             case '2':
-                return LogLevel::Notice;
+                return Notice;
             case '3':
-                return LogLevel::Debug;
+                return Debug;
             case '4':
-                return LogLevel::Verbose;
+                return Verbose;
             case '1':
             default:
-                return LogLevel::Error;
+                return Error;
         }
     }
 
@@ -171,16 +173,17 @@ LogFilter::LogFilter(const LogLevel level) : level(level)
 
 bool LogFilter::allows(const LogSeverity severity) const
 {
+    using enum LogSeverity;
     switch (severity)
     {
-        case LogSeverity::Error:
-        case LogSeverity::Warning:
+        case Error:
+        case Warning:
             return true;
-        case LogSeverity::Notice:
+        case Notice:
             return this->level >= LogLevel::Notice;
-        case LogSeverity::Debug:
+        case Debug:
             return this->level >= LogLevel::Debug;
-        case LogSeverity::Verbose:
+        case Verbose:
             return this->level >= LogLevel::Verbose;
     }
     return false;
@@ -198,8 +201,8 @@ LoggingProvider::LoggingProvider(LogFilter filter)
 
 LoggingProvider::~LoggingProvider()
 {
-    const std::size_t accepted_records = this->state->close();
-    if (!this->state->enqueue_stop(accepted_records))
+    if (const std::size_t accepted_records = this->state->close();
+        !this->state->enqueue_stop(accepted_records))
     {
         terminate_after_stop_enqueue_failure();
     }

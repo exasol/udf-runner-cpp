@@ -40,16 +40,12 @@ TEST(LoggingProviderAsyncTest, EmitsCompleteRecordsFromConcurrentProducers)
     testing::internal::CaptureStderr();
     {
         LoggingProvider provider(LogFilter{LogLevel::Debug});
-        std::vector<std::thread> producers;
+        std::vector<std::jthread> producers;
         producers.reserve(producer_count);
         for (int producer = 0; producer < producer_count; ++producer)
         {
             producers.emplace_back(
                 [&provider, producer] { provider.debug() << "producer-" << producer << '\n'; });
-        }
-        for (std::thread& producer : producers)
-        {
-            producer.join();
         }
     }
     const std::string output = testing::internal::GetCapturedStderr();
@@ -65,8 +61,7 @@ TEST(LoggingProviderAsyncTest, FlushesPendingTextWhenProducerThreadExits)
     testing::internal::CaptureStderr();
     {
         LoggingProvider provider(LogFilter{LogLevel::Debug});
-        std::thread producer([&provider] { provider.debug() << "unfinished"; });
-        producer.join();
+        std::jthread producer([&provider] { provider.debug() << "unfinished"; });
     }
 
     EXPECT_EQ(testing::internal::GetCapturedStderr(), "[DEBUG] unfinished\n");
