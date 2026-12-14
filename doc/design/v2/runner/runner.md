@@ -340,6 +340,17 @@ sequenceDiagram
   M-->>W: Context
 ```
 
+### Failure cases
+| Failure | Required behavior |
+| --- | --- |
+| Accept failure | Retry transient failures; terminate cleanly for shutdown; surface fatal failures. |
+| Queue full | Apply the configured admission policy and keep the accepted connection accounted for without leaking its descriptor. |
+| Worker creation failure | Close the connection and report the failure through Runner diagnostics. |
+| Context creation failure | Reclaim the connection and return the creation error. |
+| Protocol validation error | Let Context perform protocol close handling, then terminate the connection if required. |
+| Peer disconnect | Release connection state and return normally unless cleanup fails. |
+| Worker exception | Contain it within the Internal namespace and complete descriptor/context cleanup before reporting it. |
+
 ### Shutdown
 Shutdown stops accepting first, stops new work and requests cancellation, then waits for workers and contexts to finish or reach the configured deadline before releasing owned components in dependency-safe order.
 

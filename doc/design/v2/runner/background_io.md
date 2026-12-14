@@ -65,7 +65,7 @@ public:
 #### Behavior
 
 ##### Wait and transfer
-`wait_until()` reports inbound availability, shutdown, deadline expiry, or a latched error; dequeue transfers currently available verified messages, and enqueue transfers ownership only when it succeeds.
+`wait_until()` waits on the inbound queue. If it removes a verified message, it stages that entry inside `BackgroundThreadImpl` and reports `InboundAvailable`; the next `dequeue_inbound_messages()` returns the staged entry first, then drains other available verified messages. A terminal queue entry is latched and reported as `ShutdownRequested`, never returned as a protocol view. Dequeue also latches a terminal entry if it encounters one while draining. Enqueue transfers ownership only when it succeeds.
 
 #### Cross-cutting concepts and decisions
 
@@ -251,6 +251,24 @@ When socket and outbound readiness arrive together, the loop records terminal so
 
 ### Scheduler interaction
 The scheduler refreshes event-loop descriptor interests, waits through epoll until readiness or a deadline, dispatches events, and joins its thread before releasing the loop; the [scheduler interaction source](background_thread_scheduler_interaction.mmd) and [rendered sequence](background_thread_scheduler_interaction.svg) show this lifecycle.
+
+The sketch shows the scheduler call order. `scheduler_lifecycle_active` is a conceptual lifecycle condition, not an `EventLoopInterface` method; registration reconciliation and deadline-to-timeout conversion follow the [epoll contract](epoll.md) and the [event-loop descriptor contract](#event-loop-interface-contract).
+
+```cpp
+void BackgroundThreadImpl::run_scheduler()
+{
+    while (scheduler_lifecycle_active) {
+        refresh_registrations(event_loop->descriptor_snapshot());
+        const auto timeout = timeout_until(event_loop->get_next_deadline());
+
+        std::vector<EpollReadyEvent> events(maximum_events);
+        epoll->wait(events, timeout);
+
+        // An empty event span also dispatches timer wakeups.
+        event_loop->dispatch_ready_events(events);
+    }
+}
+```
 
 ### Shutdown-and-failure
 Context owns protocol shutdown policy: it stops new worker messages, queues the required close message, and calls `request_shutdown()` with an absolute deadline; the loop completes the close exchange or deadline, and the wrapper joins its thread before releasing the loop or its resources.

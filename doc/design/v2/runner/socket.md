@@ -344,6 +344,8 @@ The runner consumes a `Socket` for byte transport and a `SocketListener` for rea
 ### Transport compatibility
 Future stream transports implement the same span-based `Socket` contract, while transport-specific endpoints, handshakes, and settings remain in their own component interfaces.
 
+A future `TcpSocket` implements the common stream operations and adds TCP-specific endpoint and connect/listen types without changing `Socket`; settings such as keepalive and `TCP_NODELAY` remain outside the common interface. A future `TlsSocket` owns a `std::unique_ptr<Socket>` for its underlying transport and exposes that transport's descriptor only as a borrowed readiness handle. TLS handshaking, certificates, and encrypted I/O remain TLS-specific. It still honors the common buffer-list read and write operations, even if its TLS engine processes one segment at a time or uses temporary contiguous storage.
+
 ## Behavior
 
 ### Listener-to-connection handoff
@@ -376,6 +378,9 @@ Concrete sockets, listeners, and descriptor wrappers transfer ownership explicit
 
 ### Separation from protocol policy
 The socket layer performs byte I/O and descriptor lifecycle only; framing, timeouts, polling loops, cancellation, and protocol close behavior belong to higher layers.
+
+### Legacy socket lessons
+The legacy socket code used raw Unix listener descriptors, copied descriptors without explicit ownership, and mutated `iovec` entries while completing whole transfers. Its TLS wrappers could not provide vectored direct reads and writes. The move-only descriptor owner, partial-progress buffer contract, and transport-neutral buffer-list operations address these constraints.
 
 ## Quality and risks
 
