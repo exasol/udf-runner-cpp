@@ -20,11 +20,12 @@ InboundMessageQueueImpl::InboundMessageQueueImpl(
 bool InboundMessageQueueImpl::enqueue(InboundMessage& message)
 {
     auto entry = std::make_unique<EntryValue>(std::in_place_index<0>, std::move(message));
+    auto* const entry_value = entry.get();
     if (queue_.enqueue(std::move(entry)))
     {
         return true;
     }
-    message = std::move(std::get<InboundMessage>(*entry));
+    message = std::move(std::get<InboundMessage>(*entry_value));
     return false;
 }
 
