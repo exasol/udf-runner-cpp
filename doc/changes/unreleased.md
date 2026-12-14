@@ -40,7 +40,8 @@
 
 ## Internal
 
-- #179: Standardized the design-spec skill with recursive, linkable concern headings, component interface boundaries, diagram and language-shaped interface guidance, and source-control reference rules
+* #179: Standardized the design-spec skill with recursive, linkable concern headings, component interface boundaries, diagram and language-shaped interface guidance, and source-control reference rules
+* Build prerequisites before refreshing the v2 compilation database
 * #174: Kept the scoped assertion test override out of the public v2 header
 * #150: Added Hedron's Bazel compile commands extractor to v2 and documented
   generating `compile_commands.json`
