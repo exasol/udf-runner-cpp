@@ -40,7 +40,7 @@ public:
 
 private:
     using EntryValue = std::variant<InboundMessage, BackgroundThreadResult>;
-    using QueueEntry = std::shared_ptr<EntryValue>;
+    using QueueEntry = std::unique_ptr<EntryValue>;
     using Clock      = std::chrono::steady_clock;
 
     [[nodiscard]] bool dequeue_until(std::optional<Clock::time_point> deadline, QueueEntry& entry);

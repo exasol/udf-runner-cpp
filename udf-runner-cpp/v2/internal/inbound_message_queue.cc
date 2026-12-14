@@ -18,8 +18,8 @@ InboundMessageQueue::InboundMessageQueue(provider::logging::LoggingProviderIf& l
 
 bool InboundMessageQueue::enqueue(InboundMessage& message)
 {
-    auto entry = std::make_shared<EntryValue>(std::in_place_index<0>, std::move(message));
-    if (queue_.enqueue(entry))
+    auto entry = std::make_unique<EntryValue>(std::in_place_index<0>, std::move(message));
+    if (queue_.enqueue(std::move(entry)))
     {
         return true;
     }
@@ -30,8 +30,8 @@ bool InboundMessageQueue::enqueue(InboundMessage& message)
 bool InboundMessageQueue::enqueue(const BackgroundThreadResult& result)
 {
     EXASOL_UDF_ASSERT(result.event == Event::ShutdownRequested);
-    auto entry = std::make_shared<EntryValue>(std::in_place_index<1>, result);
-    return queue_.enqueue(entry);
+    auto entry = std::make_unique<EntryValue>(std::in_place_index<1>, result);
+    return queue_.enqueue(std::move(entry));
 }
 
 BackgroundThreadResult InboundMessageQueue::wait_until(
