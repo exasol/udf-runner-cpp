@@ -6,6 +6,7 @@
 #include <exasol/udf/v2/provider/logging_provider.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -18,7 +19,11 @@ namespace exasol::udf::v2::internal
 class InboundMessageQueueImpl final : public InboundMessageQueueInterface
 {
 public:
-    explicit InboundMessageQueueImpl(provider::logging::LoggingProviderIf& logging_provider);
+    using NowFunction = std::function<std::chrono::steady_clock::time_point()>;
+
+    explicit InboundMessageQueueImpl(
+        provider::logging::LoggingProviderIf& logging_provider,
+        NowFunction now = [] { return std::chrono::steady_clock::now(); });
     ~InboundMessageQueueImpl() override = default;
 
     InboundMessageQueueImpl(const InboundMessageQueueImpl&)            = delete;
@@ -51,6 +56,7 @@ private:
 
     BlockingReaderWriterQueue<QueueEntry> queue_;
     provider::logging::LoggingProviderIf& logging_provider_;
+    NowFunction now_;
     InboundBatch staged_messages_;
     std::optional<BackgroundThreadResult> terminal_result_;
 };

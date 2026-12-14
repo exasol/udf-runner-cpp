@@ -201,6 +201,21 @@ TEST(InboundMessageQueueTest, RepeatedShortDeadlinesExpireWhenQueueRemainsEmpty)
     }
 }
 
+TEST(InboundMessageQueueTest, InjectedClockAdvancesAcrossSubMicrosecondDeadline)
+{
+    test_utils::RecordingLoggingProvider logging_provider;
+    const auto deadline = std::chrono::steady_clock::time_point{} + std::chrono::seconds{1};
+    auto clock_calls    = 0;
+    InboundMessageQueueImpl queue{
+        logging_provider, [&] {
+            ++clock_calls;
+            return clock_calls == 1 ? deadline - std::chrono::nanoseconds{1} : deadline;
+        }};
+
+    EXPECT_EQ(queue.wait_until(deadline).event, Event::DeadlineExpired);
+    EXPECT_EQ(clock_calls, 2);
+}
+
 TEST(InboundMessageQueueTest, FutureDeadlineReturnsDeadlineExpiredWhenQueueRemainsEmpty)
 {
     test_utils::RecordingLoggingProvider logging_provider;

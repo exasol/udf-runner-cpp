@@ -12,8 +12,8 @@ namespace exasol::udf::v2::internal
 {
 
 InboundMessageQueueImpl::InboundMessageQueueImpl(
-    provider::logging::LoggingProviderIf& logging_provider)
-    : logging_provider_(logging_provider)
+    provider::logging::LoggingProviderIf& logging_provider, NowFunction now)
+    : logging_provider_(logging_provider), now_(std::move(now))
 {
 }
 
@@ -101,7 +101,7 @@ bool InboundMessageQueueImpl::dequeue_until(const std::optional<Clock::time_poin
 
     for (;;)
     {
-        const auto now = Clock::now();
+        const auto now = now_();
         if (now >= deadline.value())
         {
             return queue_.try_dequeue(entry);
