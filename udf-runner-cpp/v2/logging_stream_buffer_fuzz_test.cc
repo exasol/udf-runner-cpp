@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -70,13 +71,19 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* const data, const std:
         return 0;
     }
 
-    const auto* const bytes = reinterpret_cast<const std::byte*>(data);
-    const std::string_view payload(reinterpret_cast<const char*>(bytes + 1), size - 1);
+    const std::span<const std::byte> input{reinterpret_cast<const std::byte*>(data), size};
+    const std::span<const std::byte> payload_bytes = input.subspan(1);
+    std::string payload;
+    payload.reserve(payload_bytes.size());
+    for (const std::byte byte : payload_bytes)
+    {
+        payload.push_back(static_cast<char>(std::to_integer<unsigned char>(byte)));
+    }
     RecordingLogRecordSink sink;
     {
         QueueStreamBuf buffer(sink, LogSeverity::Debug);
         std::ostream stream(&buffer);
-        if ((std::to_integer<unsigned int>(bytes[0]) & 1U) == 0U)
+        if ((std::to_integer<unsigned int>(input.front()) & 1U) == 0U)
         {
             stream.write(payload.data(), static_cast<std::streamsize>(payload.size()));
         }
