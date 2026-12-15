@@ -13,7 +13,7 @@
 #include <thread>
 #include <vector>
 
-#include <exasol/udf/v2/spsc_queue.hpp>
+#include <exasol/udf/v2/third_party/moodycamel/spsc_queue.hpp>
 #include <exasol/udf/v2/linux_waitable_queue.hpp>
 
 namespace

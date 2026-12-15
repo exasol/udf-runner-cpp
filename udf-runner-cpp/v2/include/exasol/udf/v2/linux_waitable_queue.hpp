@@ -3,8 +3,8 @@
 #include <utility>
 
 #include <exasol/udf/v2/event_fd_factory.hpp>
-#include <exasol/udf/v2/mpmc_queue.hpp>
-#include <exasol/udf/v2/spsc_queue.hpp>
+#include <exasol/udf/v2/third_party/moodycamel/mpmc_queue.hpp>
+#include <exasol/udf/v2/third_party/moodycamel/spsc_queue.hpp>
 #include <exasol/udf/v2/waitable_queue.hpp>
 
 namespace exasol::udf::v2

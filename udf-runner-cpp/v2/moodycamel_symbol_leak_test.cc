@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-#include <exasol/udf/v2/mpmc_queue.hpp>
+#include <exasol/udf/v2/third_party/moodycamel/mpmc_queue.hpp>
 
 namespace
 {
