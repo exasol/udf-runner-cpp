@@ -13,6 +13,15 @@ refresh_compile_commands(
     exclude_external_sources = True,
 )
 
+# Build these targets before refreshing the compilation database.
+filegroup(
+    name = "compile_commands_prerequisites",
+    srcs = [
+        ":udf_protocol_generated",
+        "@flatbuffers//:runtime_cc",
+    ],
+)
+
 # Keep this list synchronized with @flatbuffers//:public_headers. The private
 # runtime below needs a separate copy of every public header so its include
 # paths, include guards, and configuration macros cannot collide with an
@@ -536,8 +545,8 @@ cc_library(
     name = "moodycamel_queues",
     hdrs = [
         "include/exasol/udf/v2/blocking_queue.hpp",
-        "include/exasol/udf/v2/mpmc_queue.hpp",
-        "include/exasol/udf/v2/spsc_queue.hpp",
+        "include/exasol/udf/v2/third_party/moodycamel/mpmc_queue.hpp",
+        "include/exasol/udf/v2/third_party/moodycamel/spsc_queue.hpp",
     ],
     includes = ["include"],
     copts = ["-std=c++23"],
@@ -745,6 +754,7 @@ cc_test(
     srcs = ["internal/connection_acceptor_test.cc"],
     copts = ["-std=c++23"],
     deps = [
+        ":assert_test_support",
         ":connection_acceptor__internal_caller_thread_socket_connection_acceptor_cc",
         ":connection_acceptor__internal_connection_cc",
         ":logging_utils_test_cases",
@@ -973,12 +983,22 @@ cc_library(
     linkopts = ["-lstdc++exp"],
 )
 
+cc_library(
+    name = "assert_test_support",
+    srcs = ["internal/assert_test_support.cpp"],
+    testonly = True,
+    hdrs = ["internal/assert_test_support.hpp"],
+    copts = ["-std=c++23"],
+    deps = [":exception"],
+)
+
 cc_test(
     name = "exception_test",
     srcs = ["exception_test.cc"],
     copts = ["-std=c++23"],
     tags = ["no-mull"],
     deps = [
+        ":assert_test_support",
         ":exception",
         "@googletest//:gtest_main",
     ],

@@ -10,8 +10,8 @@
 #include <type_traits>
 #include <vector>
 
-#include <exasol/udf/v2/mpmc_queue.hpp>
-#include <exasol/udf/v2/spsc_queue.hpp>
+#include <exasol/udf/v2/third_party/moodycamel/mpmc_queue.hpp>
+#include <exasol/udf/v2/third_party/moodycamel/spsc_queue.hpp>
 #include <exasol/udf/v2/linux_waitable_queue.hpp>
 
 namespace

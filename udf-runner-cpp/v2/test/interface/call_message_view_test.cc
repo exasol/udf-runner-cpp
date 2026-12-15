@@ -1,22 +1,35 @@
 #include "../common/protocol_test_utils.hpp"
+#include <exasol/udf/v2/arrow_bridge/record_batch_access.hpp>
+#include <exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp>
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/call_message_builder_impl.hpp>
 #include <exasol/udf/v2/internal/call_message_view_impl.hpp>
 #include <exasol/udf/v2/internal/data_schema_view_impl.hpp>
 #include <exasol/udf/v2/internal/record_batch_view_impl.hpp>
-#include <exasol/udf/v2/arrow_bridge/record_batch_access.hpp>
-#include <exasol/udf/v2/arrow_bridge/record_batch_wrapper.hpp>
+
+#include "internal/assert_test_support.hpp"
 
 #include <gtest/gtest.h>
 
 #include <arrow/api.h>
 #include <arrow/c/bridge.h>
 
+#include <exception>
 #include <memory>
 #include <type_traits>
 #include <utility>
 
 namespace exasol::udf::v2::internal
 {
+
+namespace
+{
+
+    struct AssertionTerminatorSignal final : std::exception
+    {
+    };
+
+} // namespace
 
 using interface::ArrowSchemaPtr;
 
@@ -51,8 +64,15 @@ TEST(CallMessageViewTest, RejectsNullDecodedFrame)
         "");
 }
 
-// ArrowArrayWrapper transfers ownership from the C struct through its rvalue-reference constructor.
-// NOLINTBEGIN(performance-move-const-arg)
+TEST(CallMessageViewTest, ReportsNullDecodedFrameBeforeTerminating)
+{
+    exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+        [] { throw AssertionTerminatorSignal{}; }};
+    EXPECT_THROW((CallMessageViewImpl(nullptr)), AssertionTerminatorSignal);
+}
+
+// ArrowArrayWrapper transfers ownership from the C struct through its
+// rvalue-reference constructor. NOLINTBEGIN(performance-move-const-arg)
 TEST(CallMessageViewTest, ImportsAndBuildsOutgoingArrowDataThroughInterface)
 {
     arrow::Int64Builder id_builder;

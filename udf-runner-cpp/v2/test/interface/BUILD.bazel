@@ -19,6 +19,7 @@ cc_test(
     copts = ["-std=c++23"],
     tags = ["no-mull"],
     deps = [
+        "//:assert_test_support",
         "//:arrow_bridge",
         "//:arrow_core",
         "//:interface",

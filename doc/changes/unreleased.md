@@ -3,7 +3,7 @@
 
 ## Bug Fixes
 
-n/a
+- #174: Made debug assertions inactive under `NDEBUG` and added an always-on assertion variant; audited existing v2 assertion call sites.
 
 ## Features / Enhancements
 
@@ -30,6 +30,7 @@ n/a
 
 ## Refactorings
 
+* #189: Moved moodycamel queue wrappers into a dedicated `third_party/moodycamel` subdirectory
 * Disabled Aspect ruleset usage telemetry
 * #170: Restricted borrowed Arrow record-batch access to the RecordBatchAccess friend class
 * #117: Specified pool-safe ownership and conversion between ArrowArrayWrapper and RecordBatchWrapper
@@ -41,6 +42,9 @@ n/a
 
 ## Internal
 
+* #179: Standardized the design-spec skill with recursive, linkable concern headings, component interface boundaries, diagram and language-shaped interface guidance, and source-control reference rules
+* Build prerequisites before refreshing the v2 compilation database
+* #174: Kept the scoped assertion test override out of the public v2 header
 * #150: Added Hedron's Bazel compile commands extractor to v2 and documented
   generating `compile_commands.json`
 * #157: Documented how BackgroundThreadImpl schedules and delegates work to EventLoop.

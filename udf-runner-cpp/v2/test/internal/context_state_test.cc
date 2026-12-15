@@ -1,9 +1,12 @@
+#include <exasol/udf/v2/assert.hpp>
 #include <exasol/udf/v2/internal/context_state.hpp>
 
+#include "internal/assert_test_support.hpp"
 #include "../common/interface_mocks.hpp"
 #include "stream_management_test_utils.hpp"
 
 #include <chrono>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -16,6 +19,15 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
+    struct AssertionTerminatorSignal final : std::exception
+    {
+    };
+
+    [[noreturn]] void throw_assertion_terminator_signal()
+    {
+        throw AssertionTerminatorSignal{};
+    }
+
     using test_support::ForeignCallMessageBuilder;
     using test_support::ForeignControlMessageBuilder;
     using test_support::k_control_stream_id;
@@ -27,6 +39,23 @@ namespace
     using test_support::make_control_message_view;
     using test_support::MockBackgroundThread;
     using test_support::StatefulBackgroundThreadFake;
+
+    TEST(ContextStateTest, RejectsNullBackgroundThread)
+    {
+        exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+            throw_assertion_terminator_signal};
+        EXPECT_THROW((ContextState(EndpointRole::Client, nullptr)), AssertionTerminatorSignal);
+    }
+
+    TEST(ContextStateTest, RejectsNullClock)
+    {
+        exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+            throw_assertion_terminator_signal};
+        EXPECT_THROW((ContextState(EndpointRole::Client,
+                                   std::make_unique<testing::NiceMock<MockBackgroundThread>>(),
+                                   ContextState::NowFunction{})),
+                     AssertionTerminatorSignal);
+    }
 
     TEST(ContextStateTest, UsesInjectedClockToCreateDeadlineWithoutSleeping)
     {
@@ -273,6 +302,64 @@ namespace
                                    std::nullopt)
                 .status,
             interface::OperationStatus::ProtocolError);
+    }
+
+    TEST(ContextStateTest, RejectsCloseAcceptedAfterPeerCloseDuringEnqueue)
+    {
+        auto background           = std::make_unique<testing::NiceMock<MockBackgroundThread>>();
+        auto* background_ptr      = background.get();
+        ContextState* state_ptr   = nullptr;
+        std::size_t enqueue_count = 0;
+        std::size_t dequeue_count = 0;
+
+        EXPECT_CALL(*background_ptr, enqueue_outbound_message(testing::_))
+            .Times(2)
+            .WillRepeatedly([background_ptr, &enqueue_count, &state_ptr](OutboundMessage& message) {
+                const bool accepted = background_ptr->accept_outbound_message(message);
+                ++enqueue_count;
+                if (enqueue_count == 2)
+                {
+                    const auto received =
+                        state_ptr->receive_call_message(k_first_client_stream_id, std::nullopt);
+                    EXPECT_TRUE(received);
+                    if (received)
+                    {
+                        EXPECT_NE((*received.value)->close_call(), nullptr);
+                    }
+                }
+                return accepted;
+            });
+        EXPECT_CALL(*background_ptr, dequeue_inbound_messages())
+            .Times(2)
+            .WillRepeatedly([&dequeue_count] {
+                if (++dequeue_count == 1)
+                {
+                    return InboundBatch{};
+                }
+                InboundBatch batch;
+                std::unique_ptr<interface::CallMessageView> peer_close =
+                    make_call_message_view(k_first_client_stream_id, false, true);
+                batch.emplace_back(std::move(peer_close));
+                return batch;
+            });
+
+        ContextState state{EndpointRole::Client, std::move(background)};
+        state_ptr    = &state;
+        auto opening = state.create_opening_call_message_builder();
+        ASSERT_NE(opening, nullptr);
+        opening->open_call("peer-close-race");
+        const auto opened = state.open_call(std::move(opening));
+        ASSERT_TRUE(opened);
+
+        auto close = state.create_call_message_builder(*opened.value);
+        ASSERT_NE(close, nullptr);
+        close->close_call();
+        exasol::udf::v2::detail::ScopedAssertionFailureTerminator terminator{
+            throw_assertion_terminator_signal};
+
+        EXPECT_THROW(static_cast<void>(
+                         state.send_call_message(*opened.value, std::move(close), std::nullopt)),
+                     AssertionTerminatorSignal);
     }
 
     TEST(ContextStateTest, RejectsCallBuilderFromExpiredOwnerAndRetainsOwnership)
