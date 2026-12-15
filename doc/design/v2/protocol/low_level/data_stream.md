@@ -38,6 +38,12 @@ The `DataSchema.schema.fields` vector contains the top-level columns in transfer
 by the `children` vectors of their parent fields. Field names, nullability, type parameters, extension annotations,
 and child structure are preserved from the Arrow schema. Fields are not sorted or reordered by name or type.
 
+For `Binary`, `Utf8`, `LargeBinary`, `LargeUtf8`, `BinaryView`, and `Utf8View` fields, the schema may carry
+`exasol:max_value_size_bytes` in Arrow field metadata. Its decimal value is the maximum byte length of one value in
+that field. If absent, use the physical maximum allowed by the type's offset or view-length representation
+(`2^31 - 1` bytes for 32-bit offsets and `2^63 - 1` bytes for 64-bit offsets). This metadata contributes to the
+maximum row size used by batch-size validation.
+
 ### Arrow Schema Conversion Order
 
 `DataSchema` is created from the Arrow schema for the data-stream direction. The converter walks the top-level fields
@@ -167,6 +173,14 @@ preorder.
 The metadata is part of the length-framed FlatBuffer `Frame`. The buffer bytes themselves are transferred separately;
 they are not embedded in `DataRecordBatchMetadata`.
 
+Before receiving batch buffers, validate the value-size budget from the frame metadata and schema. Let `V` be the
+sum of the lengths of value buffers (including fixed-width value buffers, excluding validity, offset, and null bitmap
+buffers), and let `R` be the maximum possible value size of one row derived from its fixed-width fields and the
+maximum value sizes declared for its binary/string fields. A batch passes only when `V <= R` or `V - R < 4 MiB`. The
+strict inequality leaves the final row as the sole allowed over-budget row. Perform the subtraction only after
+checking `V > R` to avoid unsigned underflow. Reject malformed, duplicate, negative, or unrepresentable
+`exasol:max_value_size_bytes` metadata.
+
 `DataRecordBatchMetadata.buffer_transport` selects how those buffers are delivered.
 
 - `Inline` is supported by every transport binding and is the only permitted mode on TCP/TLS. The wire sequence for
@@ -191,8 +205,8 @@ they are not embedded in `DataRecordBatchMetadata`.
 - `Memfd` and `OutOfBand` are reserved for future Unix-domain-socket modes that require file-descriptor passing.
 - An implementation that cannot establish compatible local handoff must select `Inline`; no fallback is implied
   after a batch has been announced with another mode.
-- The frame, metadata, buffer count, buffer lengths, and total byte budget must be validated before the batch is
-  consumed. Truncated data or unexpected bytes between the frame and its inline buffers are protocol errors.
+- The frame, metadata, buffer count, buffer lengths, and value-size budget above must be validated before receiving
+  the batch buffers. Truncated data or unexpected bytes between the frame and its inline buffers are protocol errors.
 
 ## Open Questions
 

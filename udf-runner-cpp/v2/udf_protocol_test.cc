@@ -196,6 +196,78 @@ TEST(UdfProtocolTest, EncodesProtocolFrames)
     }
 }
 
+TEST(UdfProtocolTest, DataSchemaRoundTripsAsStandaloneFlatbufferRoot)
+{
+    using exasol::udf::protocol::CreateDataSchema;
+    using exasol::udf::protocol::CreateField;
+    using exasol::udf::protocol::CreateInt;
+    using exasol::udf::protocol::CreateKeyValue;
+    using exasol::udf::protocol::CreateSchema;
+    using exasol::udf::protocol::CreateUtf8;
+    using exasol::udf::protocol::Type_Int;
+    using exasol::udf::protocol::Type_Utf8;
+    using exasol::udf::v2::third_party::flatbuffers::FlatBufferBuilder;
+    using exasol::udf::v2::third_party::flatbuffers::Verifier;
+
+    FlatBufferBuilder builder;
+    const auto group_id_type  = CreateInt(builder, 64, true);
+    const auto group_id_field = CreateField(builder, builder.CreateString("__group_id"), false,
+                                            Type_Int, group_id_type.Union());
+
+    const auto value_type      = CreateUtf8(builder);
+    const auto metadata        = CreateKeyValue(builder, builder.CreateString("exasol:type_name"),
+                                                builder.CreateString("VARCHAR(100)"));
+    const auto metadata_vector = builder.CreateVector(
+        std::vector<
+            exasol::udf::v2::third_party::flatbuffers::Offset<exasol::udf::protocol::KeyValue>>{
+            metadata});
+    const auto value_field = CreateField(builder, builder.CreateString("value"), true, Type_Utf8,
+                                         value_type.Union(), 0, metadata_vector);
+    const auto fields      = builder.CreateVector(
+        std::vector<
+            exasol::udf::v2::third_party::flatbuffers::Offset<exasol::udf::protocol::Field>>{
+            group_id_field, value_field});
+    const auto schema      = CreateSchema(builder, fields);
+    const auto data_schema = CreateDataSchema(builder, schema, true, false);
+
+    // DataSchema has no generated root convenience functions because Frame is
+    // the protocol's declared root type. Finish the table directly to encode a
+    // standalone DataSchema buffer for a high-level BinaryPayload.
+    builder.Finish(data_schema);
+    const std::vector<std::uint8_t> encoded(builder.GetBufferPointer(),
+                                            builder.GetBufferPointer() + builder.GetSize());
+
+    Verifier verifier(encoded.data(), encoded.size());
+    ASSERT_TRUE(verifier.VerifyBuffer<exasol::udf::protocol::DataSchema>());
+
+    const auto* decoded =
+        exasol::udf::v2::third_party::flatbuffers::GetRoot<exasol::udf::protocol::DataSchema>(
+            encoded.data());
+    ASSERT_NE(decoded, nullptr);
+    ASSERT_NE(decoded->schema(), nullptr);
+    ASSERT_NE(decoded->schema()->fields(), nullptr);
+    ASSERT_EQ(decoded->schema()->fields()->size(), 2);
+    EXPECT_TRUE(decoded->has_group_id());
+    EXPECT_FALSE(decoded->has_row_id());
+
+    const auto* decoded_group_id = decoded->schema()->fields()->Get(0);
+    EXPECT_EQ(decoded_group_id->name()->str(), "__group_id");
+    EXPECT_EQ(decoded_group_id->type_type(), Type_Int);
+    ASSERT_NE(decoded_group_id->type_as_Int(), nullptr);
+    EXPECT_EQ(decoded_group_id->type_as_Int()->bit_width(), 64);
+    EXPECT_TRUE(decoded_group_id->type_as_Int()->is_signed());
+
+    const auto* decoded_value = decoded->schema()->fields()->Get(1);
+    EXPECT_EQ(decoded_value->name()->str(), "value");
+    EXPECT_TRUE(decoded_value->nullable());
+    EXPECT_EQ(decoded_value->type_type(), Type_Utf8);
+    ASSERT_NE(decoded_value->type_as_Utf8(), nullptr);
+    ASSERT_NE(decoded_value->custom_metadata(), nullptr);
+    ASSERT_EQ(decoded_value->custom_metadata()->size(), 1);
+    EXPECT_EQ(decoded_value->custom_metadata()->Get(0)->key()->str(), "exasol:type_name");
+    EXPECT_EQ(decoded_value->custom_metadata()->Get(0)->value()->str(), "VARCHAR(100)");
+}
+
 TEST(UdfProtocolTest, DecodedFrameOwnsBufferForGeneratedViews)
 {
     exasol::udf::v2::third_party::flatbuffers::FlatBufferBuilder builder;

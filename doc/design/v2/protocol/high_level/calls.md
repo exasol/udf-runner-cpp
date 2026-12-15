@@ -53,7 +53,15 @@ are ignored. Calls that have no result payload may still close normally.
 ### `Run`
 
 - opened by `DB`
-- uses `call_metadata` and `column_metadata`, sent before any call, between calls, or with the opening message
+- uses `call_metadata`; it does not use the `column_metadata` JSON payload
+- may use an early `input_data_schema` payload for initialization, sent before `OpenCall` on control stream `0`; that
+  named payload is never included in `OpenCall`
+- receives the authoritative DB-to-runner input `DataSchema` as the native `ControlMessage.data_schema` attribute on
+  the Run stream; its fields carry Arrow physical types and Exasol logical metadata, and it replaces any early input
+  schema for this and subsequent Runs
+- receives the effective runner output `DataSchema` as `output_data_schema`, which may be cached from an earlier
+  control-stream payload or sent with `OpenCall`; the runner validates and announces it in its output direction before
+  sending a batch
 - may carry the first input batch together with the opening message
 - may stay active while nested calls such as `get_script` or `get_connection` execute
 - group and row correlation belong in the data, not in `Reset(...)`
@@ -104,7 +112,8 @@ scalar strings; JSON is used only where a payload has structured fields.
 The current design keeps the high-level sequences intentionally simple:
 
 - nested callback-style calls execute while a parent `Run` or Function call remains active
-- `Run` combines `OpenCall`, `call_metadata`, input schema announcement, and the first input batch when practical
+- `Run` combines `OpenCall`, `call_metadata`, the native input schema announcement, and the first input batch when
+  practical; `output_data_schema` may be cached from an earlier payload or sent with `OpenCall`
 - `cleanup` is sequenced between calls: the previous call closes, `DB` opens `cleanup`, and the next call starts only
   after the cleanup call closes
 - normal completion of the call's data stream is marked by unilateral `CloseCall`; late in-flight stream messages are ignored

@@ -65,7 +65,8 @@ Receive path:
 3. read and verify exactly that many serialized `Frame` bytes;
 4. select the `stream_id`;
 5. process the optional `control_message` and `data_record_batch_metadata`;
-6. read inline buffers, if `data_record_batch_metadata.buffer_transport` is `Inline`.
+6. validate the batch value-size budget using the frame's buffer lengths and the previously announced schema;
+7. read inline buffers, if `data_record_batch_metadata.buffer_transport` is `Inline`.
 
 This separation is important because the transport boundary and the typed protocol payload evolve independently.
 
