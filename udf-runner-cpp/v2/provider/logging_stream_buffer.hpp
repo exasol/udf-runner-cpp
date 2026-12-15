@@ -45,7 +45,6 @@ public:
     ~QueueStreamBuf() override;
 
 protected:
-    std::streamsize xsputn(const char* characters, std::streamsize count) override;
     int_type overflow(int_type character) override;
     int sync() override;
 

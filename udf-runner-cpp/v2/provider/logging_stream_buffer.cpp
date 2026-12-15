@@ -19,20 +19,6 @@ QueueStreamBuf::~QueueStreamBuf()
     }
 }
 
-std::streamsize QueueStreamBuf::xsputn(
-    const char* const characters,
-    const std::streamsize count) // NOSONAR: required std::streambuf override.
-{
-    for (std::streamsize index = 0; index < count; ++index)
-    {
-        if (!this->append_character(characters[index]))
-        {
-            return index;
-        }
-    }
-    return count;
-}
-
 QueueStreamBuf::int_type QueueStreamBuf::overflow(const int_type character)
 {
     if (traits_type::eq_int_type(character, traits_type::eof()))
