@@ -5,6 +5,7 @@
 #include <chrono>
 #include <memory>
 #include <source_location>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -19,14 +20,30 @@ InboundMessageQueueImpl::InboundMessageQueueImpl(
 
 bool InboundMessageQueueImpl::enqueue(InboundMessage& message)
 {
+    const auto code_location = std::source_location::current();
+    utils::logging::FunctionTraceLog trace(logging_provider_, code_location);
+    utils::logging::log_trace_lazy_if_enabled(
+        logging_provider_,
+        [&message] {
+            const auto* message_type =
+                message.index() == 0 ? "CallMessageView" : "ControlMessageView";
+            return std::string{"Parameter messageType="} + message_type;
+        },
+        code_location);
+
     auto entry = std::make_unique<EntryValue>(std::in_place_index<0>, std::move(message));
     auto* const entry_value = entry.get();
-    if (queue_.enqueue(std::move(entry)))
+    const bool enqueued     = queue_.enqueue(std::move(entry));
+    if (!enqueued)
     {
-        return true;
+        message = std::move(std::get<InboundMessage>(*entry_value));
     }
-    message = std::move(std::get<InboundMessage>(*entry_value));
-    return false;
+
+    utils::logging::log_trace_lazy_if_enabled(
+        logging_provider_,
+        [enqueued] { return std::string{"Result enqueued="} + (enqueued ? "true" : "false"); },
+        code_location);
+    return enqueued;
 }
 
 bool InboundMessageQueueImpl::enqueue(const BackgroundThreadResult& result)
