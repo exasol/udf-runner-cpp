@@ -11,6 +11,9 @@ lifecycle state; the event loop, queue ownership and semantics, readiness handli
 [background-thread design](background_thread_design.md). This document refers to that boundary without restating its
 implementation.
 
+For per-call record-batch queueing and send-budget reconciliation across the context handoff, see
+[send_budget_reconciliation.md](send_budget_reconciliation.md).
+
 ## Context construction
 
 The endpoint role is a required, strongly typed construction setting rather
