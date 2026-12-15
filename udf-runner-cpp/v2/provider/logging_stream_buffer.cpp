@@ -20,7 +20,8 @@ QueueStreamBuf::~QueueStreamBuf()
 }
 
 std::streamsize QueueStreamBuf::xsputn(
-    const char* const characters, const std::streamsize count) // NOSONAR: required std::streambuf override.
+    const char* const characters,
+    const std::streamsize count) // NOSONAR: required std::streambuf override.
 {
     for (std::streamsize index = 0; index < count; ++index)
     {
