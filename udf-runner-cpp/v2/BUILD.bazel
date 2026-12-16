@@ -863,6 +863,7 @@ cc_library(
         "provider/logging_stream_buffer.cpp",
     ],
     hdrs = [
+        "include/exasol/udf/v2/mpmc_queue.hpp",
         "include/exasol/udf/v2/provider/logging_provider.h",
         "provider/logging_state.hpp",
         "provider/logging_stream_buffer.hpp",
