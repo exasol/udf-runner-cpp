@@ -194,6 +194,10 @@ LogFilter create_log_filter_from_environment()
     return LogFilter(log_level_from_environment());
 }
 
+LoggingProvider::LoggingProvider() : LoggingProvider(create_log_filter_from_environment())
+{
+}
+
 LoggingProvider::LoggingProvider(LogFilter filter)
     : state(std::make_shared<LogState>(filter)), writer(writer_loop, state)
 {

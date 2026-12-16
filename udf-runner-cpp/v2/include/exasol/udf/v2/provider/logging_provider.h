@@ -72,6 +72,7 @@ public:
 class LoggingProvider final : public LoggingProviderIf
 {
 public:
+    LoggingProvider();
     explicit LoggingProvider(LogFilter filter);
     LoggingProvider(const LoggingProvider&)            = delete;
     LoggingProvider& operator=(const LoggingProvider&) = delete;

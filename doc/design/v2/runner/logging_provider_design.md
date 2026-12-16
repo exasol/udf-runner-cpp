@@ -27,6 +27,9 @@ value selects level `1`.
 `verbose()` remains disabled in release builds regardless of `UDF_LOG_LEVEL`.
 The lazy helpers in `utils/log_utils.h` continue to use the existing
 `is*Enabled()` checks, so disabled lazy messages do not construct their text.
+`LoggingProvider()` remains available for existing callers; it delegates to
+`LoggingProvider(create_log_filter_from_environment())`. Tests can pass an
+explicit `LogFilter` to avoid depending on process environment state.
 
 The runner composition root owns one `LoggingProvider` logging service. Groups,
 group prefixes, and group filtering are deliberately outside this ticket's
@@ -49,6 +52,11 @@ cache local to that thread. A later `debug()` call on the same thread returns
 the same stream. Another thread gets a separate stream and buffer, so the two
 threads never write into the same pending text. The cache key includes the
 shared state and severity.
+
+The returned `std::ostream&` is thread-affine: only the thread that obtained
+it from a severity accessor may write through it. Callers must not store that
+reference for use by another thread. A different thread must obtain its own
+stream through the provider accessor.
 
 The provider, writer thread, and every live stream buffer share ownership of
 `LogState`. Thus the filter and queue stay alive for as long as a live buffer
@@ -89,6 +97,7 @@ struct LogState {
 
 class LoggingProvider final : public LoggingProviderIf {
 public:
+    LoggingProvider();
     explicit LoggingProvider(LogFilter filter);
     ~LoggingProvider() override;
 

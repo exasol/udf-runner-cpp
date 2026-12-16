@@ -203,7 +203,7 @@ TEST(LoggingProviderTest, EnablesEachConfiguredLevel)
     {
         const ScopedLogLevel environment(std::to_string(level).c_str());
         const LogFilter filter = create_log_filter_from_environment();
-        LoggingProvider provider(filter);
+        LoggingProvider provider;
         EXPECT_EQ(provider.isNoticeEnabled(), level >= 2);
         EXPECT_EQ(provider.isDebugEnabled(), level >= 3);
 #ifndef NDEBUG
