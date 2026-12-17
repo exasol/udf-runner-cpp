@@ -2,3 +2,4 @@
 .bazel-output-root
 .bazel-repository-cache
 .bazelisk
+.build_output

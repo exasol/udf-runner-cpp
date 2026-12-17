@@ -136,7 +136,7 @@ env:
    PROTOBUF_LIBRARY_PREFIX: /usr/lib/x86_64-linux-gnu
    PROTOBUF_INCLUDE_PREFIX: /usr/include/
    PROTOBUF_BIN: /usr/bin/protoc
-   USE_BAZEL_VERSION: 8.8.2
+   USE_BAZEL_VERSION: 8.9.0
    JAVA_PREFIX: /usr/lib/jvm/java-17-openjdk-amd64
    EXASOL_TELEMETRY_DISABLE: yes
 mounts:

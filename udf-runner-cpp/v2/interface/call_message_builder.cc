@@ -25,7 +25,7 @@ void CallMessage::reset(std::uint64_t row_id)
     reset_row_id_ = row_id;
 }
 
-void CallMessage::record_batch(interface::ArrowArrayPtr array, bool is_end_of_group)
+void CallMessage::record_batch(interface::ArrowArrayWrapper array, bool is_end_of_group)
 {
     record_batch_ = RecordBatch{std::move(array), is_end_of_group};
 }
@@ -85,7 +85,9 @@ bool CallMessage::is_close_call() const noexcept
     return close_call_;
 }
 
-CallMessageBuilderImpl::CallMessageBuilderImpl(const std::uint64_t stream_id) : message_(stream_id)
+CallMessageBuilderImpl::CallMessageBuilderImpl(const std::uint64_t stream_id,
+                                               std::weak_ptr<const BuilderOwnerToken> owner)
+    : message_(stream_id), owner_(std::move(owner))
 {
 }
 
@@ -111,8 +113,8 @@ interface::CallMessageBuilder& CallMessageBuilderImpl::reset(std::uint64_t row_i
     return *this;
 }
 
-interface::CallMessageBuilder& CallMessageBuilderImpl::record_batch(interface::ArrowArrayPtr array,
-                                                                    bool is_end_of_group)
+interface::CallMessageBuilder& CallMessageBuilderImpl::record_batch(
+    interface::ArrowArrayWrapper array, bool is_end_of_group)
 {
     message_.record_batch(std::move(array), is_end_of_group);
     return *this;
@@ -136,8 +138,16 @@ const CallMessage& CallMessageBuilderImpl::message() const noexcept
     return message_;
 }
 
-OpeningCallMessageBuilderImpl::OpeningCallMessageBuilderImpl(const std::uint64_t stream_id)
-    : message_(stream_id)
+bool CallMessageBuilderImpl::belongs_to(
+    const std::shared_ptr<const BuilderOwnerToken>& owner) const noexcept
+{
+    const auto builder_owner = owner_.lock();
+    return builder_owner != nullptr && builder_owner == owner;
+}
+
+OpeningCallMessageBuilderImpl::OpeningCallMessageBuilderImpl(
+    const std::uint64_t stream_id, std::weak_ptr<const BuilderOwnerToken> owner)
+    : message_(stream_id), owner_(std::move(owner))
 {
 }
 
@@ -169,7 +179,7 @@ interface::OpeningCallMessageBuilder& OpeningCallMessageBuilderImpl::reset(std::
 }
 
 interface::OpeningCallMessageBuilder& OpeningCallMessageBuilderImpl::record_batch(
-    interface::ArrowArrayPtr array, bool is_end_of_group)
+    interface::ArrowArrayWrapper array, bool is_end_of_group)
 {
     message_.record_batch(std::move(array), is_end_of_group);
     return *this;
@@ -191,6 +201,13 @@ interface::OpeningCallMessageBuilder& OpeningCallMessageBuilderImpl::close_call(
 const CallMessage& OpeningCallMessageBuilderImpl::message() const noexcept
 {
     return message_;
+}
+
+bool OpeningCallMessageBuilderImpl::belongs_to(
+    const std::shared_ptr<const BuilderOwnerToken>& owner) const noexcept
+{
+    const auto builder_owner = owner_.lock();
+    return builder_owner != nullptr && builder_owner == owner;
 }
 
 } // namespace exasol::udf::v2::internal

@@ -2,6 +2,9 @@
 common --registry=https://raw.githubusercontent.com/digiboys/bazel-registry/main
 common --registry=https://bcr.bazel.build
 
+# Disable Aspect ruleset usage telemetry.
+common --repo_env=DO_NOT_TRACK=1
+
 # Sanitizer and Valgrind configurations for the regular C++ test suite.
 build:asan --action_env=CC=clang
 build:asan --action_env=CXX=clang++

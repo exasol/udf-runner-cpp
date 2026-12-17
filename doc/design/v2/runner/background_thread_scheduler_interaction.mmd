@@ -1,0 +1,54 @@
+sequenceDiagram
+    participant CM as ContextManager
+    participant B as BackgroundThreadImpl
+    participant F as ThreadFactory
+    participant T as Background Thread
+    participant P as LinuxEpoll
+    participant E as EventLoop
+    participant O as Outbound Queue / eventfd
+    participant S as Socket
+    participant I as Inbound Queue
+
+    CM->>B: construct with EventLoop and LinuxEpoll
+    B->>F: create task running run_scheduler()
+    F-->>B: owned Thread
+    CM->>B: start after loop and queue setup
+    B->>T: start()
+    T->>B: run_scheduler()
+
+    loop until EventLoop shutdown completes
+        B->>E: descriptor_snapshot()
+        B->>P: register socket and outbound eventfd interests
+        Note over B,P: Read readiness is registered for eventfd and socket. Socket write readiness is enabled only while bytes are pending. Errors and hangups are also reported.
+        B->>E: get_next_deadline()
+        B->>P: wait(timeout) for socket or eventfd readiness
+        alt readiness returned
+            P-->>B: readiness events with tokens
+            B->>E: dispatch_ready_events(events)
+            Note over B,E: The event set may include the socket, outbound eventfd, or both.
+        else deadline expires
+            P-->>B: empty event set
+            B->>E: dispatch_ready_events(empty)
+        end
+        opt terminal socket error or hangup is present
+            E->>I: latch first ErrorInfo and notify inbound waiters
+        end
+        opt socket is readable and transport remains active
+            S-->>E: readable response bytes
+            alt complete frame verifies
+                E->>I: publish verified inbound messages
+            else malformed frame
+                E->>I: latch first ErrorInfo and notify inbound waiters
+            end
+        end
+        opt outbound work is ready and no terminal error is latched
+            E->>O: drain notification and outbound messages
+            E->>S: write pending frames
+        end
+        opt socket is writable with pending bytes and no terminal error is latched
+            E->>S: continue pending frame writes
+        end
+    end
+
+    T-->>B: scheduler task returns
+    B->>T: join before releasing EventLoop
