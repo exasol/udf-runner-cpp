@@ -1,0 +1,17 @@
+sequenceDiagram
+    participant C as Provider owner
+    participant S as LogState
+    participant Q as Queue
+    participant W as Writer thread
+    participant T as Thread-local buffer
+
+    Note over C,T: Callers have stopped using provider streams
+    C->>S: close record admission
+    C->>S: wait for active commits to finish
+    C->>Q: enqueue Stop with accepted count
+    Q->>W: records and Stop in unspecified order
+    W->>W: render each accepted record
+    W->>W: exit after accepted count is rendered
+    W-->>C: writer exits
+    C->>W: join
+    Note over T,S: Later buffer cleanup discards pending text
