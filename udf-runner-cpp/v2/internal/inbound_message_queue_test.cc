@@ -6,11 +6,11 @@
 
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
 #include <string>
-#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -20,16 +20,22 @@ namespace exasol::udf::v2::internal
 namespace
 {
 
+    class UnexpectedWaitOnRejectingQueue final : public std::exception
+    {
+    public:
+        [[nodiscard]] const char* what() const noexcept override
+        {
+            return "Unexpected wait on rejecting queue";
+        }
+    };
+
     class RejectingInboundQueueFacade final : public InboundQueueFacade
     {
     public:
         [[nodiscard]] bool enqueue(InboundQueueEntry&& entry) override
         {
             ++enqueue_calls_;
-            if (entry)
-            {
-                last_entry_index_ = entry->index();
-            }
+            observed_entry_ = std::move(entry);
             return false;
         }
 
@@ -39,10 +45,10 @@ namespace
             return false;
         }
 
-        void wait_dequeue(InboundQueueEntry& entry) override
+        [[noreturn]] void wait_dequeue(InboundQueueEntry& entry) override
         {
             static_cast<void>(entry);
-            throw std::logic_error("RejectingInboundQueueFacade does not contain entries");
+            throw UnexpectedWaitOnRejectingQueue{};
         }
 
         [[nodiscard]] bool wait_dequeue_timed(InboundQueueEntry& entry,
@@ -60,12 +66,12 @@ namespace
 
         [[nodiscard]] std::size_t last_entry_index() const noexcept
         {
-            return last_entry_index_;
+            return observed_entry_->index();
         }
 
     private:
         std::size_t enqueue_calls_{0};
-        std::size_t last_entry_index_{0};
+        InboundQueueEntry observed_entry_;
     };
 
 } // namespace

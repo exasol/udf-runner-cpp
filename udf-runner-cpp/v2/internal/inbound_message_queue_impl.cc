@@ -48,8 +48,8 @@ void InboundMessageQueueImpl::enqueue(InboundMessage&& message)
         },
         code_location);
 
-    auto entry = std::make_unique<EntryValue>(std::in_place_index<0>, std::move(message));
-    if (!queue_facade_->enqueue(std::move(entry)))
+    if (auto entry = std::make_unique<EntryValue>(std::in_place_index<0>, std::move(message));
+        !queue_facade_->enqueue(std::move(entry)))
     {
         throw std::bad_alloc{};
     }
@@ -61,8 +61,8 @@ void InboundMessageQueueImpl::enqueue(InboundMessage&& message)
 void InboundMessageQueueImpl::enqueue(const BackgroundThreadResult& result)
 {
     EXASOL_UDF_ASSERT(result.event == Event::ShutdownRequested);
-    auto entry = std::make_unique<EntryValue>(std::in_place_index<1>, result);
-    if (!queue_facade_->enqueue(std::move(entry)))
+    if (auto entry = std::make_unique<EntryValue>(std::in_place_index<1>, result);
+        !queue_facade_->enqueue(std::move(entry)))
     {
         throw std::bad_alloc{};
     }
