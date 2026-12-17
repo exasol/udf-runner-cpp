@@ -544,6 +544,7 @@ cc_fuzz_test(
 cc_library(
     name = "moodycamel_queues",
     hdrs = [
+        "include/exasol/udf/v2/blocking_queue.hpp",
         "include/exasol/udf/v2/third_party/moodycamel/mpmc_queue.hpp",
         "include/exasol/udf/v2/third_party/moodycamel/spsc_queue.hpp",
     ],
@@ -552,6 +553,41 @@ cc_library(
     deps = [
         "@v2_concurrentqueue//:concurrentqueue",
         "@v2_readerwriterqueue//:readerwriterqueue",
+    ],
+)
+
+cc_source_group(
+    name = "inbound_message_queue",
+    srcs = [
+        "internal/blocking_queue_facade.cc",
+        "internal/inbound_message_queue_impl.cc",
+    ],
+    hdrs = [
+        "include/exasol/udf/v2/internal/blocking_queue_facade.hpp",
+        "include/exasol/udf/v2/internal/inbound_queue_facade.hpp",
+        "include/exasol/udf/v2/internal/inbound_message_queue_impl.hpp",
+        "include/exasol/udf/v2/internal/inbound_message_queue_interface.hpp",
+    ],
+    includes = ["include"],
+    copts = ["-std=c++23"],
+    deps = [
+        ":exception",
+        ":interface_api",
+        ":interface_impl_headers",
+        ":logging_utils",
+        ":moodycamel_queues",
+        ":providers",
+    ],
+)
+
+cc_test(
+    name = "inbound_message_queue_test",
+    srcs = ["internal/inbound_message_queue_test.cc"],
+    copts = ["-std=c++23"],
+    deps = [
+        ":inbound_message_queue",
+        ":recording_logging_provider_test_utils",
+        "@googletest//:gtest_main",
     ],
 )
 
