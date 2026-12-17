@@ -560,6 +560,7 @@ cc_source_group(
     name = "inbound_message_queue",
     srcs = ["internal/inbound_message_queue_impl.cc"],
     hdrs = [
+        "include/exasol/udf/v2/internal/inbound_queue_facade.hpp",
         "include/exasol/udf/v2/internal/inbound_message_queue_impl.hpp",
         "include/exasol/udf/v2/internal/inbound_message_queue_interface.hpp",
     ],

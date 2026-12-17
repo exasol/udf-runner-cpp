@@ -1,7 +1,7 @@
 #pragma once
 
-#include <exasol/udf/v2/blocking_queue.hpp>
 #include <exasol/udf/v2/internal/background_thread_interface.hpp>
+#include <exasol/udf/v2/internal/inbound_queue_facade.hpp>
 #include <exasol/udf/v2/internal/inbound_message_queue_interface.hpp>
 #include <exasol/udf/v2/provider/logging_provider.h>
 
@@ -9,7 +9,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <variant>
 
 namespace exasol::udf::v2::internal
 {
@@ -23,6 +22,12 @@ public:
 
     explicit InboundMessageQueueImpl(
         provider::logging::LoggingProviderIf& logging_provider,
+        NowFunction now = [] { return std::chrono::steady_clock::now(); });
+    /// Creates an implementation using the supplied queue-storage facade.
+    /// @throws std::invalid_argument if the facade is null.
+    InboundMessageQueueImpl(
+        provider::logging::LoggingProviderIf& logging_provider,
+        std::unique_ptr<InboundQueueFacade> queue_facade,
         NowFunction now = [] { return std::chrono::steady_clock::now(); });
     ~InboundMessageQueueImpl() override = default;
 
@@ -47,8 +52,8 @@ public:
     [[nodiscard]] InboundBatch dequeue_available() override;
 
 private:
-    using EntryValue = std::variant<InboundMessage, BackgroundThreadResult>;
-    using QueueEntry = std::unique_ptr<EntryValue>;
+    using EntryValue = InboundQueueEntryValue;
+    using QueueEntry = InboundQueueEntry;
     using Clock      = std::chrono::steady_clock;
 
     [[nodiscard]] bool dequeue_until(std::optional<Clock::time_point> deadline, QueueEntry& entry);
@@ -56,7 +61,7 @@ private:
     void collect_available();
     [[nodiscard]] BackgroundThreadResult current_result() const;
 
-    BlockingReaderWriterQueue<QueueEntry> queue_;
+    std::unique_ptr<InboundQueueFacade> queue_facade_;
     provider::logging::LoggingProviderIf& logging_provider_;
     NowFunction now_;
     InboundBatch staged_messages_;

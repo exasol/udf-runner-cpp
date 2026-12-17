@@ -1,4 +1,5 @@
 #include <exasol/udf/v2/internal/inbound_message_queue_impl.hpp>
+#include <exasol/udf/v2/internal/inbound_queue_facade.hpp>
 #include <recording_logging_provider.hpp>
 
 #include <gtest/gtest.h>
@@ -6,13 +7,68 @@
 #include <chrono>
 #include <cstddef>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
 namespace exasol::udf::v2::internal
 {
+
+namespace
+{
+
+    class RejectingInboundQueueFacade final : public InboundQueueFacade
+    {
+    public:
+        [[nodiscard]] bool enqueue(InboundQueueEntry&& entry) override
+        {
+            ++enqueue_calls_;
+            if (entry)
+            {
+                last_entry_index_ = entry->index();
+            }
+            return false;
+        }
+
+        [[nodiscard]] bool try_dequeue(InboundQueueEntry& entry) override
+        {
+            static_cast<void>(entry);
+            return false;
+        }
+
+        void wait_dequeue(InboundQueueEntry& entry) override
+        {
+            static_cast<void>(entry);
+            throw std::logic_error("RejectingInboundQueueFacade does not contain entries");
+        }
+
+        [[nodiscard]] bool wait_dequeue_timed(InboundQueueEntry& entry,
+                                              std::chrono::microseconds timeout) override
+        {
+            static_cast<void>(entry);
+            static_cast<void>(timeout);
+            return false;
+        }
+
+        [[nodiscard]] std::size_t enqueue_calls() const noexcept
+        {
+            return enqueue_calls_;
+        }
+
+        [[nodiscard]] std::size_t last_entry_index() const noexcept
+        {
+            return last_entry_index_;
+        }
+
+    private:
+        std::size_t enqueue_calls_{0};
+        std::size_t last_entry_index_{0};
+    };
+
+} // namespace
 
 TEST(InboundMessageQueueTest, WaitStagesMessagesAndDequeuePreservesTheirOrder)
 {
@@ -149,6 +205,32 @@ TEST(InboundMessageQueueTest, EnqueueRejectsNonterminalBackgroundEvents)
     const BackgroundThreadResult invalid_result{.event = Event::DeadlineExpired};
 
     EXPECT_DEATH(static_cast<void>(queue.enqueue(invalid_result)), "Assertion failed");
+}
+
+TEST(InboundMessageQueueTest, MessageEnqueueThrowsBadAllocWhenQueueFacadeRejectsEntry)
+{
+    test_utils::RecordingLoggingProvider logging_provider;
+    auto queue_facade             = std::make_unique<RejectingInboundQueueFacade>();
+    auto* const queue_facade_view = queue_facade.get();
+    InboundMessageQueueImpl queue{logging_provider, std::move(queue_facade)};
+    InboundMessage message{std::unique_ptr<interface::CallMessageView>{}};
+
+    EXPECT_THROW(queue.enqueue(std::move(message)), std::bad_alloc);
+    EXPECT_EQ(queue_facade_view->enqueue_calls(), 1);
+    EXPECT_EQ(queue_facade_view->last_entry_index(), 0);
+}
+
+TEST(InboundMessageQueueTest, TerminalEnqueueThrowsBadAllocWhenQueueFacadeRejectsEntry)
+{
+    test_utils::RecordingLoggingProvider logging_provider;
+    auto queue_facade             = std::make_unique<RejectingInboundQueueFacade>();
+    auto* const queue_facade_view = queue_facade.get();
+    InboundMessageQueueImpl queue{logging_provider, std::move(queue_facade)};
+    const BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested};
+
+    EXPECT_THROW(queue.enqueue(terminal_result), std::bad_alloc);
+    EXPECT_EQ(queue_facade_view->enqueue_calls(), 1);
+    EXPECT_EQ(queue_facade_view->last_entry_index(), 1);
 }
 
 TEST(InboundMessageQueueTest, TerminalOutcomeWithoutErrorIsLatched)
