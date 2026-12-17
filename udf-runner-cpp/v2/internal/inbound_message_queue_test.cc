@@ -216,8 +216,8 @@ TEST(InboundMessageQueueTest, EnqueueRejectsNonterminalBackgroundEvents)
 TEST(InboundMessageQueueTest, MessageEnqueueThrowsBadAllocWhenQueueFacadeRejectsEntry)
 {
     test_utils::RecordingLoggingProvider logging_provider;
-    auto queue_facade             = std::make_unique<RejectingInboundQueueFacade>();
-    auto* const queue_facade_view = queue_facade.get();
+    auto queue_facade                   = std::make_unique<RejectingInboundQueueFacade>();
+    const auto* const queue_facade_view = queue_facade.get();
     InboundMessageQueueImpl queue{logging_provider, std::move(queue_facade)};
     InboundMessage message{std::unique_ptr<interface::CallMessageView>{}};
 
@@ -229,8 +229,8 @@ TEST(InboundMessageQueueTest, MessageEnqueueThrowsBadAllocWhenQueueFacadeRejects
 TEST(InboundMessageQueueTest, TerminalEnqueueThrowsBadAllocWhenQueueFacadeRejectsEntry)
 {
     test_utils::RecordingLoggingProvider logging_provider;
-    auto queue_facade             = std::make_unique<RejectingInboundQueueFacade>();
-    auto* const queue_facade_view = queue_facade.get();
+    auto queue_facade                   = std::make_unique<RejectingInboundQueueFacade>();
+    const auto* const queue_facade_view = queue_facade.get();
     InboundMessageQueueImpl queue{logging_provider, std::move(queue_facade)};
     const BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested};
 
