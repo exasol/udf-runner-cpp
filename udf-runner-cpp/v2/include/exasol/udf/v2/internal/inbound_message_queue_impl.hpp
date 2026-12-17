@@ -31,11 +31,13 @@ public:
     InboundMessageQueueImpl(InboundMessageQueueImpl&&)                 = delete;
     InboundMessageQueueImpl& operator=(InboundMessageQueueImpl&&)      = delete;
 
-    /// Enqueues a verified message. Ownership transfers only on success.
-    [[nodiscard]] bool enqueue(InboundMessage& message) override;
+    /// Enqueues a verified message by taking ownership of it.
+    /// @throws std::bad_alloc if allocating the entry or queue storage fails.
+    void enqueue(InboundMessage&& message) override;
 
     /// Enqueues a terminal outcome. The event must be ShutdownRequested.
-    [[nodiscard]] bool enqueue(const BackgroundThreadResult& result) override;
+    /// @throws std::bad_alloc if allocating the entry or queue storage fails.
+    void enqueue(const BackgroundThreadResult& result) override;
 
     /// Waits for messages or a terminal outcome until an optional deadline.
     [[nodiscard]] BackgroundThreadResult wait_until(

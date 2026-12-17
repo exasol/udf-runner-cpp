@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <memory>
+#include <new>
 #include <source_location>
 #include <string>
 #include <utility>
@@ -18,7 +19,7 @@ InboundMessageQueueImpl::InboundMessageQueueImpl(
 {
 }
 
-bool InboundMessageQueueImpl::enqueue(InboundMessage& message)
+void InboundMessageQueueImpl::enqueue(InboundMessage&& message)
 {
     const auto code_location = std::source_location::current();
     utils::logging::FunctionTraceLog trace(logging_provider_, code_location);
@@ -32,25 +33,23 @@ bool InboundMessageQueueImpl::enqueue(InboundMessage& message)
         code_location);
 
     auto entry = std::make_unique<EntryValue>(std::in_place_index<0>, std::move(message));
-    auto* const entry_value = entry.get();
-    const bool enqueued     = queue_.enqueue(std::move(entry));
-    if (!enqueued)
+    if (!queue_.enqueue(std::move(entry)))
     {
-        message = std::move(std::get<InboundMessage>(*entry_value));
+        throw std::bad_alloc{};
     }
 
     utils::logging::log_trace_lazy_if_enabled(
-        logging_provider_,
-        [enqueued] { return std::string{"Result enqueued="} + (enqueued ? "true" : "false"); },
-        code_location);
-    return enqueued;
+        logging_provider_, [] { return std::string{"Result enqueued=true"}; }, code_location);
 }
 
-bool InboundMessageQueueImpl::enqueue(const BackgroundThreadResult& result)
+void InboundMessageQueueImpl::enqueue(const BackgroundThreadResult& result)
 {
     EXASOL_UDF_ASSERT(result.event == Event::ShutdownRequested);
     auto entry = std::make_unique<EntryValue>(std::in_place_index<1>, result);
-    return queue_.enqueue(std::move(entry));
+    if (!queue_.enqueue(std::move(entry)))
+    {
+        throw std::bad_alloc{};
+    }
 }
 
 BackgroundThreadResult InboundMessageQueueImpl::wait_until(

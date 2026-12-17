@@ -128,7 +128,9 @@ inbound message, it stages that message inside `BackgroundThreadImpl` and return
 entry is latched and returned as `ShutdownRequested`. `dequeue_inbound_messages()` also recognizes and latches a
 terminal entry if it encounters one while draining, and never exposes that entry as a protocol message. This preserves
 the existing wait-then-drain interface without an inbound notification fd. The non-circular queue grows as needed;
-only its consumer blocks when it is empty.
+only its consumer blocks when it is empty. Enqueue operations do not report a recoverable `false` result. If allocating
+an entry or growing queue storage fails, enqueue throws `std::bad_alloc` so the allocation failure propagates to the
+caller.
 
 The conceptual Context-facing interface is:
 

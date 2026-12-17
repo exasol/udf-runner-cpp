@@ -72,6 +72,8 @@ change. Detailed event ordering, non-blocking I/O, queue wakeup races, and frami
 The event loop drains outbound queue notifications and messages according to its queue contract. An outbound enqueue
 wakes the scheduler through the queue's eventfd; the scheduler does not treat notification counts as message counts.
 Inbound verified messages and terminal results are published to the inbound queue, where a waiting Context can wake.
+If allocating an inbound entry or growing queue storage fails, publishing it throws `std::bad_alloc`; the queue does
+not return `false` or restore a moved message to its caller.
 
 ## Context-facing delegation
 

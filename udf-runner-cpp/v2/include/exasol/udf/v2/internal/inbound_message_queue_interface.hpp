@@ -18,11 +18,13 @@ public:
     InboundMessageQueueInterface(InboundMessageQueueInterface&&)                 = delete;
     InboundMessageQueueInterface& operator=(InboundMessageQueueInterface&&)      = delete;
 
-    /// Enqueues a verified message. Ownership transfers only on success.
-    [[nodiscard]] virtual bool enqueue(InboundMessage& message) = 0;
+    /// Enqueues a verified message by taking ownership of it.
+    /// @throws std::bad_alloc if allocating the entry or queue storage fails.
+    virtual void enqueue(InboundMessage&& message) = 0;
 
     /// Enqueues a terminal outcome. The event must be ShutdownRequested.
-    [[nodiscard]] virtual bool enqueue(const BackgroundThreadResult& result) = 0;
+    /// @throws std::bad_alloc if allocating the entry or queue storage fails.
+    virtual void enqueue(const BackgroundThreadResult& result) = 0;
 
     /// Waits for messages or a terminal outcome until an optional deadline.
     [[nodiscard]] virtual BackgroundThreadResult wait_until(

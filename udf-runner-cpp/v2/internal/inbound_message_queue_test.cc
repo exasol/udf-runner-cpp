@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace exasol::udf::v2::internal
 {
@@ -20,8 +21,8 @@ TEST(InboundMessageQueueTest, WaitStagesMessagesAndDequeuePreservesTheirOrder)
     InboundMessage call_message{std::unique_ptr<interface::CallMessageView>{}};
     InboundMessage control_message{std::unique_ptr<interface::ControlMessageView>{}};
 
-    ASSERT_TRUE(queue.enqueue(call_message));
-    ASSERT_TRUE(queue.enqueue(control_message));
+    queue.enqueue(std::move(call_message));
+    queue.enqueue(std::move(control_message));
 
     EXPECT_EQ(queue.wait_until(std::nullopt).event, Event::InboundAvailable);
     EXPECT_EQ(queue.wait_until(std::nullopt).event, Event::InboundAvailable);
@@ -40,8 +41,8 @@ TEST(InboundMessageQueueTest, DequeueAvailableDrainsQueuedMessagesWithoutWaiting
     InboundMessage call_message{std::unique_ptr<interface::CallMessageView>{}};
     InboundMessage control_message{std::unique_ptr<interface::ControlMessageView>{}};
 
-    ASSERT_TRUE(queue.enqueue(call_message));
-    ASSERT_TRUE(queue.enqueue(control_message));
+    queue.enqueue(std::move(call_message));
+    queue.enqueue(std::move(control_message));
 
     const auto messages = queue.dequeue_available();
 
@@ -62,7 +63,7 @@ TEST(InboundMessageQueueTest, DequeuePreservesOrderAcrossQueueGrowthAndReuse)
         InboundMessage message =
             index % 2 == 0 ? InboundMessage{std::unique_ptr<interface::CallMessageView>{}}
                            : InboundMessage{std::unique_ptr<interface::ControlMessageView>{}};
-        ASSERT_TRUE(queue.enqueue(message));
+        queue.enqueue(std::move(message));
     }
 
     auto messages = queue.dequeue_available();
@@ -77,7 +78,7 @@ TEST(InboundMessageQueueTest, DequeuePreservesOrderAcrossQueueGrowthAndReuse)
         InboundMessage message =
             index % 2 == 0 ? InboundMessage{std::unique_ptr<interface::CallMessageView>{}}
                            : InboundMessage{std::unique_ptr<interface::ControlMessageView>{}};
-        ASSERT_TRUE(queue.enqueue(message));
+        queue.enqueue(std::move(message));
     }
 
     messages = queue.dequeue_available();
@@ -93,11 +94,11 @@ TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityWhenMessagesAreAlready
     test_utils::RecordingLoggingProvider logging_provider;
     InboundMessageQueueImpl queue{logging_provider};
     InboundMessage message{std::unique_ptr<interface::CallMessageView>{}};
-    ASSERT_TRUE(queue.enqueue(message));
+    queue.enqueue(std::move(message));
     ASSERT_EQ(queue.wait_until(std::nullopt).event, Event::InboundAvailable);
 
     const BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested};
-    ASSERT_TRUE(queue.enqueue(terminal_result));
+    queue.enqueue(terminal_result);
 
     EXPECT_EQ(queue.wait_until(std::nullopt).event, Event::ShutdownRequested);
     EXPECT_EQ(queue.dequeue_available().size(), 1);
@@ -108,7 +109,7 @@ TEST(InboundMessageQueueTest, TerminalOutcomeAlreadyQueuedWinsOverExpiredDeadlin
     test_utils::RecordingLoggingProvider logging_provider;
     InboundMessageQueueImpl queue{logging_provider};
     const BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested};
-    ASSERT_TRUE(queue.enqueue(terminal_result));
+    queue.enqueue(terminal_result);
     const auto deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds{1};
 
     EXPECT_EQ(queue.wait_until(deadline).event, Event::ShutdownRequested);
@@ -119,13 +120,13 @@ TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityAndIsLatched)
     test_utils::RecordingLoggingProvider logging_provider;
     InboundMessageQueueImpl queue{logging_provider};
     InboundMessage call_message{std::unique_ptr<interface::CallMessageView>{}};
-    ASSERT_TRUE(queue.enqueue(call_message));
+    queue.enqueue(std::move(call_message));
     BackgroundThreadResult first_terminal_result{
         .event = Event::ShutdownRequested,
         .error = interface::ErrorInfo{"transport", "socket closed"}};
     BackgroundThreadResult second_terminal_result{.event = Event::ShutdownRequested};
-    ASSERT_TRUE(queue.enqueue(first_terminal_result));
-    ASSERT_TRUE(queue.enqueue(second_terminal_result));
+    queue.enqueue(first_terminal_result);
+    queue.enqueue(second_terminal_result);
 
     const auto result = queue.wait_until(std::nullopt);
 
@@ -155,7 +156,7 @@ TEST(InboundMessageQueueTest, TerminalOutcomeWithoutErrorIsLatched)
     test_utils::RecordingLoggingProvider logging_provider;
     InboundMessageQueueImpl queue{logging_provider};
     BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested};
-    ASSERT_TRUE(queue.enqueue(terminal_result));
+    queue.enqueue(terminal_result);
 
     const auto result = queue.wait_until(std::nullopt);
 
@@ -169,7 +170,7 @@ TEST(InboundMessageQueueTest, RepeatedWaitReturnsTheLatchedTerminalError)
     InboundMessageQueueImpl queue{logging_provider};
     BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested,
                                            .error = interface::ErrorInfo{"transport", "closed"}};
-    ASSERT_TRUE(queue.enqueue(terminal_result));
+    queue.enqueue(terminal_result);
 
     ASSERT_EQ(queue.wait_until(std::nullopt).event, Event::ShutdownRequested);
     const auto repeated_result = queue.wait_until(std::nullopt);
@@ -234,7 +235,7 @@ TEST(InboundMessageQueueTest, FutureDeadlineReturnsWhenTerminalOutcomeArrives)
         BackgroundThreadResult terminal_result{
             .event = Event::ShutdownRequested,
             .error = interface::ErrorInfo{"transport", "closed"}};
-        EXPECT_TRUE(queue.enqueue(terminal_result));
+        queue.enqueue(terminal_result);
     });
 
     const auto result =
@@ -249,7 +250,7 @@ TEST(InboundMessageQueueTest, ExpiredDeadlineStillReturnsAnAlreadyQueuedMessage)
     test_utils::RecordingLoggingProvider logging_provider;
     InboundMessageQueueImpl queue{logging_provider};
     InboundMessage message{std::unique_ptr<interface::CallMessageView>{}};
-    ASSERT_TRUE(queue.enqueue(message));
+    queue.enqueue(std::move(message));
 
     EXPECT_EQ(queue.wait_until(std::chrono::steady_clock::now()).event, Event::InboundAvailable);
     EXPECT_EQ(queue.dequeue_available().size(), 1);
