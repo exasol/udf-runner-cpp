@@ -2,7 +2,7 @@
 
 #include "logging_stream_buffer.hpp"
 
-#include <exasol/udf/v2/mpmc_queue.hpp>
+#include <exasol/udf/v2/third_party/moodycamel/mpmc_queue.hpp>
 
 #include <atomic>
 #include <cstddef>
