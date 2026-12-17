@@ -105,6 +105,14 @@ void InboundMessageQueueImpl::observe(EntryValue&& entry)
 {
     if (std::holds_alternative<InboundMessage>(entry))
     {
+        if (terminal_result_.has_value())
+        {
+            utils::logging::log_warning(
+                logging_provider_,
+                "Ignoring inbound message because a terminal result is already latched.",
+                std::source_location::current());
+            return;
+        }
         staged_messages_.emplace_back(std::move(std::get<InboundMessage>(entry)));
         return;
     }

@@ -126,12 +126,14 @@ using InboundQueue = third_party::moodycamel::BlockingReaderWriterQueue<InboundQ
 inbound message, it stages that message inside `BackgroundThreadImpl` and returns `InboundAvailable`; the next
 `dequeue_inbound_messages()` includes the staged message before draining the remaining available entries. A terminal
 entry is latched and returned as `ShutdownRequested`. `dequeue_inbound_messages()` also recognizes and latches a
-terminal entry if it encounters one while draining, and never exposes that entry as a protocol message. This preserves
-the existing wait-then-drain interface without an inbound notification fd. The non-circular queue grows as needed;
-only its consumer blocks when it is empty. Enqueue operations do not report a recoverable `false` result. If allocating
-an entry or growing queue storage fails, enqueue throws `std::bad_alloc` so the allocation failure propagates to the
-caller. `InboundMessageQueueImpl` uses an injectable `InboundQueueFacade` for storage operations. Production wraps the
-moodycamel blocking reader-writer queue; tests can provide a fake that exercises allocation-failure handling.
+terminal entry if it encounters one while draining, and never exposes that entry as a protocol message. Messages queued
+before the terminal entry remain staged in FIFO order; inbound messages encountered after a terminal result has been
+latched are discarded. Later terminal entries are ignored, so the first terminal result is preserved. This preserves the
+existing wait-then-drain interface without an inbound notification fd. The non-circular queue grows as needed; only its
+consumer blocks when it is empty. Enqueue operations do not report a recoverable `false` result. If allocating an entry
+or growing queue storage fails, enqueue throws `std::bad_alloc` so the allocation failure propagates to the caller.
+`InboundMessageQueueImpl` uses an injectable `InboundQueueFacade` for storage operations. Production wraps the moodycamel
+blocking reader-writer queue; tests can provide a fake that exercises allocation-failure handling.
 
 The conceptual Context-facing interface is:
 

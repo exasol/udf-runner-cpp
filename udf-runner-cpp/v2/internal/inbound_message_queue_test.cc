@@ -204,6 +204,24 @@ TEST(InboundMessageQueueTest, TerminalOutcomeTakesPriorityAndIsLatched)
     EXPECT_EQ(messages[0].index(), 0);
 }
 
+TEST(InboundMessageQueueTest, InboundMessagesAfterTerminalOutcomeAreDiscarded)
+{
+    test_utils::RecordingLoggingProvider logging_provider;
+    InboundMessageQueueImpl queue{logging_provider};
+    const BackgroundThreadResult terminal_result{.event = Event::ShutdownRequested};
+    queue.enqueue(terminal_result);
+    InboundMessage queued_after_terminal{std::unique_ptr<interface::CallMessageView>{}};
+    queue.enqueue(std::move(queued_after_terminal));
+
+    EXPECT_EQ(queue.wait_until(std::nullopt).event, Event::ShutdownRequested);
+
+    InboundMessage enqueued_after_latch{std::unique_ptr<interface::CallMessageView>{}};
+    queue.enqueue(std::move(enqueued_after_latch));
+    EXPECT_TRUE(queue.dequeue_available().empty());
+    EXPECT_EQ(queue.wait_until(std::nullopt).event, Event::ShutdownRequested);
+    EXPECT_NE(logging_provider.messages().find("Ignoring inbound message"), std::string::npos);
+}
+
 TEST(InboundMessageQueueTest, EnqueueRejectsNonterminalBackgroundEvents)
 {
     test_utils::RecordingLoggingProvider logging_provider;
