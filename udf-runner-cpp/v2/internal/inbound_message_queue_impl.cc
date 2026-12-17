@@ -1,4 +1,5 @@
 #include <exasol/udf/v2/assert.hpp>
+#include <exasol/udf/v2/internal/blocking_queue_facade.hpp>
 #include <exasol/udf/v2/internal/inbound_message_queue_impl.hpp>
 #include <exasol/udf/v2/utils/log_utils.h>
 
@@ -6,6 +7,7 @@
 #include <memory>
 #include <new>
 #include <source_location>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -15,8 +17,22 @@ namespace exasol::udf::v2::internal
 
 InboundMessageQueueImpl::InboundMessageQueueImpl(
     provider::logging::LoggingProviderIf& logging_provider, NowFunction now)
-    : logging_provider_(logging_provider), now_(std::move(now))
+    : InboundMessageQueueImpl(logging_provider, create_blocking_queue_facade(), std::move(now))
 {
+}
+
+InboundMessageQueueImpl::InboundMessageQueueImpl(
+    provider::logging::LoggingProviderIf& logging_provider,
+    std::unique_ptr<InboundQueueFacade> queue_facade,
+    NowFunction now)
+    : queue_facade_(std::move(queue_facade)),
+      logging_provider_(logging_provider),
+      now_(std::move(now))
+{
+    if (!queue_facade_)
+    {
+        throw std::invalid_argument("InboundMessageQueueImpl requires a queue facade");
+    }
 }
 
 void InboundMessageQueueImpl::enqueue(InboundMessage&& message)
@@ -33,7 +49,7 @@ void InboundMessageQueueImpl::enqueue(InboundMessage&& message)
         code_location);
 
     auto entry = std::make_unique<EntryValue>(std::in_place_index<0>, std::move(message));
-    if (!queue_.enqueue(std::move(entry)))
+    if (!queue_facade_->enqueue(std::move(entry)))
     {
         throw std::bad_alloc{};
     }
@@ -46,7 +62,7 @@ void InboundMessageQueueImpl::enqueue(const BackgroundThreadResult& result)
 {
     EXASOL_UDF_ASSERT(result.event == Event::ShutdownRequested);
     auto entry = std::make_unique<EntryValue>(std::in_place_index<1>, result);
-    if (!queue_.enqueue(std::move(entry)))
+    if (!queue_facade_->enqueue(std::move(entry)))
     {
         throw std::bad_alloc{};
     }
@@ -112,7 +128,7 @@ bool InboundMessageQueueImpl::dequeue_until(const std::optional<Clock::time_poin
 {
     if (!deadline.has_value())
     {
-        queue_.wait_dequeue(entry);
+        queue_facade_->wait_dequeue(entry);
         return true;
     }
 
@@ -121,7 +137,7 @@ bool InboundMessageQueueImpl::dequeue_until(const std::optional<Clock::time_poin
         const auto now = now_();
         if (now >= deadline.value())
         {
-            return queue_.try_dequeue(entry);
+            return queue_facade_->try_dequeue(entry);
         }
 
         auto remaining =
@@ -130,7 +146,7 @@ bool InboundMessageQueueImpl::dequeue_until(const std::optional<Clock::time_poin
         {
             remaining = std::chrono::microseconds{1};
         }
-        if (queue_.wait_dequeue_timed(entry, remaining))
+        if (queue_facade_->wait_dequeue_timed(entry, remaining))
         {
             return true;
         }
@@ -140,7 +156,7 @@ bool InboundMessageQueueImpl::dequeue_until(const std::optional<Clock::time_poin
 void InboundMessageQueueImpl::collect_available()
 {
     QueueEntry entry;
-    while (queue_.try_dequeue(entry))
+    while (queue_facade_->try_dequeue(entry))
     {
         observe(std::move(*entry));
         entry.reset();
