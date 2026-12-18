@@ -1,10 +1,11 @@
 import os
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from noxfile import (
     _MullMutationResult,
+    _handle_zero_mutants,
     _mull_target_binary_path,
     _mull_target_labels,
     _mull_target_report_name,
@@ -71,6 +72,15 @@ class MullMutationReportingTest(unittest.TestCase):
         self.assertIsNone(
             _parse_mull_mutation_result("Mull exited successfully", {"files": {"example.cc": {}}})
         )
+
+    def test_zero_mutants_are_fatal_for_the_smoke_target(self):
+        session = Mock()
+        session.error.side_effect = RuntimeError("no mutants")
+
+        with self.assertRaisesRegex(RuntimeError, "no mutants"):
+            _handle_zero_mutants(session, "mutation_smoke_test", Path("report.txt"))
+
+        session.error.assert_called_once()
 
     def test_warns_locally_without_github_annotation(self):
         with (

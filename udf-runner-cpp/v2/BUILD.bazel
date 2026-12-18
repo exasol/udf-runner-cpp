@@ -884,6 +884,8 @@ cc_test(
     name = "waitable_queue_test",
     srcs = ["waitable_queue_test.cc"],
     copts = ["-std=c++23"],
+    # WaitableQueue is template-only, so Mull cannot generate mutants for it.
+    tags = ["no-mull"],
     deps = [
         ":waitable_queue",
         "@googletest//:gtest",
