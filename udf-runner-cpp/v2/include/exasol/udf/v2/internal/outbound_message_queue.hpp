@@ -126,7 +126,8 @@ private:
     {
         if (pending_batch_index_ >= pending_batch_.size())
         {
-            pending_batch_.clear();
+            // Release the backing allocation; clear() would retain its capacity.
+            OutboundBatch{}.swap(pending_batch_);
             pending_batch_index_ = 0;
             return false;
         }
@@ -134,7 +135,8 @@ private:
         message = std::move(pending_batch_[pending_batch_index_++]);
         if (pending_batch_index_ == pending_batch_.size())
         {
-            pending_batch_.clear();
+            // Release the backing allocation; clear() would retain its capacity.
+            OutboundBatch{}.swap(pending_batch_);
             pending_batch_index_ = 0;
         }
         return true;
