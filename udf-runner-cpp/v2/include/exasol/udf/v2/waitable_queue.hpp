@@ -12,6 +12,16 @@
 namespace exasol::udf::v2
 {
 
+/// A queue entry was accepted, but its eventfd notification failed.
+class NotificationFailureAfterEnqueue final : public std::system_error
+{
+public:
+    explicit NotificationFailureAfterEnqueue(const std::system_error& error)
+        : std::system_error(error)
+    {
+    }
+};
+
 template <typename Queue>
 class WaitableQueue
 {
@@ -149,7 +159,7 @@ private:
                 {
                     return;
                 }
-                throw;
+                throw NotificationFailureAfterEnqueue(error);
             }
         }
     }

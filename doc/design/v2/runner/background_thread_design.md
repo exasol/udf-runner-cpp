@@ -26,11 +26,15 @@ The [Mermaid source](background_thread_ownership.mmd) is the source of truth for
 `BackgroundThreadInterface`; `ContextImpl` accesses the queues only through that interface and holds no queue
 references. The event loop is the outbound consumer and inbound producer, while Context is the opposite endpoint of
 each queue. The two queues are the cross-thread boundary. The outbound queue is a
-`WaitableQueue<SpscQueue<OutboundMessage>>`;
-its eventfd lets the event loop wait for either outbound work or socket readiness. The inbound queue is Moodycamel's
+`WaitableQueue<SpscQueue<OutboundQueueEntry>>`, where each entry holds either one complete message or a complete
+batch. A batch occupies one queue entry, so enqueue either accepts the whole batch or leaves it with Context; the
+event loop flattens accepted batches while draining and preserves their FIFO order relative to single messages. Its
+eventfd lets the event loop wait for either outbound work or socket readiness. The inbound queue is Moodycamel's
 unbounded `BlockingReaderWriterQueue<InboundQueueEntry>`. It has dynamically growing storage and adds blocking and
 timed blocking dequeue operations to the non-circular SPSC queue API. The repository's `SpscQueue` alias names the
 nonblocking `ReaderWriterQueue`; the inbound queue uses the blocking counterpart from the same upstream library.
+The outbound and inbound queue boundaries are separate components: outbound enqueue is non-blocking and waitable by
+the scheduler, while inbound dequeue may block the Context. `EventLoop` composes both and owns their queue storage.
 See the [Moodycamel queue documentation](https://github.com/cameron314/readerwriterqueue#use).
 
 `EventLoop` directly uses each `Context`'s allocator pool for inbound message storage. The pool contract, allocator
@@ -149,6 +153,12 @@ class BackgroundThreadImpl final : public BackgroundThreadInterface {
     std::unique_ptr<Thread> thread;
 };
 ```
+
+At the EventLoop boundary, `OutboundMessageQueueInterface` exposes this queue through `enqueue_outbound_message()`,
+`enqueue_outbound_messages()`, and `try_dequeue_outbound_message()`, plus its eventfd descriptor and notification
+drain operation. Enqueue returns false without changing the caller's message or batch when storage rejects it. A
+successful batch enqueue preserves the batch as one queue entry; the EventLoop reads its messages one by one in order.
+Notification counts describe eventfd writes, not the number of messages, so the consumer drains the queue until empty.
 
 `EventLoopInterface` extends `BackgroundThreadInterface` and owns the descriptor and readiness contract. Its snapshot
 uses `EpollInterest` for requested readable and writable events; dispatch receives `EpollReadyEvent` values that
