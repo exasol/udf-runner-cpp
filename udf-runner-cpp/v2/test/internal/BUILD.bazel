@@ -121,3 +121,15 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "outbound_message_queue_test",
+    srcs = ["outbound_message_queue_test.cc"],
+    copts = ["-std=c++23"],
+    deps = [
+        "//:outbound_message_queue",
+        "//test/common:test_common",
+        "@googletest//:gtest_main",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
