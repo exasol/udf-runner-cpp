@@ -242,11 +242,7 @@ def _write_mull_matrix(session: nox.Session):
     )
     args = parser.parse_args(session.posargs)
 
-    matrix_targets = [
-        {"target": target, "artifact": _mull_target_report_name(target)}
-        for target in _get_mull_targets(session)
-    ]
-    matrix = json.dumps({"include": matrix_targets}, separators=(",", ":"))
+    matrix = json.dumps({"target": _get_mull_targets(session)}, separators=(",", ":"))
     if args.github_output_var:
         github_output = os.environ.get("GITHUB_OUTPUT")
         if not github_output:
@@ -407,21 +403,24 @@ def _build_mull_targets(
         bazel_args.insert(1, f"--jobs={build_jobs}")
 
     session.run(toolchain.bazel, *bazel_startup_args, *bazel_args, env=run_env)
-    return Path(
-        session.run(
-            toolchain.bazel,
-            *bazel_startup_args,
-            "info",
-            "bazel-bin",
-            "--compilation_mode=dbg",
-            silent=True,
-            external=True,
-        ).strip()
+    bazel_bin_output = session.run(
+        toolchain.bazel,
+        *bazel_startup_args,
+        "info",
+        "bazel-bin",
+        "--compilation_mode=dbg",
+        silent=True,
+        external=True,
     )
+    bazel_bin = Path(bazel_bin_output.strip().splitlines()[-1])
+    if not bazel_bin.is_dir():
+        session.error(f"Bazel reported an invalid bazel-bin directory: {bazel_bin}")
+    return bazel_bin
 
 
 def _get_mull_library_search_args(bazel_bin: Path) -> list[str]:
-    library_paths = sorted(bazel_bin.glob("_solib_*"))
+    library_paths = [bazel_bin]
+    library_paths.extend(sorted(bazel_bin.glob("_solib_*")))
     library_paths.extend(
         path
         for path in (
@@ -497,6 +496,17 @@ def _parse_mull_mutation_result(output: str, report: object) -> _MullMutationRes
     return None
 
 
+def _handle_zero_mutants(
+    session: nox.Session, target_name: str, report_file: Path
+) -> None:
+    if target_name == "mutation_smoke_test":
+        session.error(
+            f"Required Mull smoke target produced no mutants; instrumentation is not working "
+            f"(report: {report_file})"
+        )
+    _warn_about_zero_mutants(target_name, report_file)
+
+
 def _warn_about_zero_mutants(target_name: str, report_file: Path) -> None:
     message = (
         f"Mull target '{target_name}' produced no mutants; mutation coverage is unavailable "
@@ -541,7 +551,7 @@ def _run_mull_target(
     elements_report_file = report_dir / f"{target_name}.json"
     output = mull_output if isinstance(mull_output, str) else ""
     if not report_file.exists() and re.search(r"No mutants found", output, re.IGNORECASE):
-        _warn_about_zero_mutants(target_name, report_file)
+        _handle_zero_mutants(session, target_name, report_file)
         return
     if not report_file.exists():
         session.error(f"Mull did not produce the expected report: {report_file}")
@@ -559,7 +569,7 @@ def _run_mull_target(
     if mutation_result is None:
         session.error(f"Could not parse Mull mutation results for target '{target_name}'")
     if mutation_result.total == 0:
-        _warn_about_zero_mutants(target_name, report_file)
+        _handle_zero_mutants(session, target_name, report_file)
         return
     if mutation_result.killed * 100 < MULL_MUTATION_SCORE_THRESHOLD * mutation_result.total:
         session.error(
