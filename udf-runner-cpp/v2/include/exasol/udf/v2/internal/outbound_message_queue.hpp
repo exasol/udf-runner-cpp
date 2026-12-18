@@ -34,11 +34,15 @@ public:
     [[nodiscard]] virtual std::uint64_t drain_notifications() = 0;
 
     /// Enqueues one message. Returns false without modifying `message` if
-    /// rejected.
+    /// storage rejects it. Throws NotificationFailureAfterEnqueue if storage
+    /// accepts the message but eventfd notification fails; ownership is
+    /// transferred in that case.
     virtual bool enqueue_outbound_message(OutboundMessage& message) = 0;
 
     /// Enqueues a whole batch as one FIFO entry. Returns false without modifying
-    /// `messages` if rejected. An empty batch succeeds without adding an entry.
+    /// `messages` if storage rejects it. Throws NotificationFailureAfterEnqueue
+    /// if storage accepts the batch but eventfd notification fails; ownership is
+    /// transferred in that case. An empty batch succeeds without adding an entry.
     virtual bool enqueue_outbound_messages(OutboundBatch& messages) = 0;
 
     /// Dequeues one message, flattening accepted batches in their original order.

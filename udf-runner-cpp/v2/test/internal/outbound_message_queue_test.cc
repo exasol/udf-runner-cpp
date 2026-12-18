@@ -116,6 +116,25 @@ private:
     std::size_t write_count_{};
 };
 
+class ThrowingEventFd final : public EventFd
+{
+public:
+    [[nodiscard]] int native_handle() const noexcept override
+    {
+        return 43;
+    }
+
+    std::uint64_t read_notification() override
+    {
+        throw std::system_error(std::make_error_code(std::errc::io_error));
+    }
+
+    void write_notification() override
+    {
+        throw std::system_error(std::make_error_code(std::errc::io_error));
+    }
+};
+
 using TestOutboundQueue      = OutboundMessageQueueImpl<BoundedQueue>;
 using RejectingOutboundQueue = OutboundMessageQueueImpl<RejectingQueue>;
 
@@ -137,6 +156,12 @@ TestOutboundQueue make_queue(const std::size_t capacity, FakeEventFd*& event_fd)
     event_fd              = event_fd_storage.get();
     return TestOutboundQueue{
         WaitableQueue<BoundedQueue>{BoundedQueue{capacity}, std::move(event_fd_storage)}};
+}
+
+TestOutboundQueue make_queue_with_throwing_event_fd(const std::size_t capacity)
+{
+    return TestOutboundQueue{
+        WaitableQueue<BoundedQueue>{BoundedQueue{capacity}, std::make_unique<ThrowingEventFd>()}};
 }
 
 RejectingOutboundQueue make_rejecting_queue(FakeEventFd*& event_fd, RejectingQueueCalls& calls)
@@ -211,6 +236,21 @@ TEST(OutboundMessageQueueTest, RejectedSingleMessageRetainsOwnership)
     EXPECT_EQ(event_fd->write_count(), 0);
 }
 
+TEST(OutboundMessageQueueTest, NotificationFailureAfterSingleMessageAcceptanceTransfersOwnership)
+{
+    auto queue                   = make_queue_with_throwing_event_fd(1);
+    auto message                 = make_message();
+    auto* const expected_builder = builder_pointer(message);
+
+    EXPECT_THROW(queue.enqueue_outbound_message(message), NotificationFailureAfterEnqueue);
+    EXPECT_EQ(builder_pointer(message), nullptr);
+
+    OutboundMessage received;
+    ASSERT_TRUE(queue.try_dequeue_outbound_message(received));
+    EXPECT_EQ(builder_pointer(received), expected_builder);
+    EXPECT_FALSE(queue.try_dequeue_outbound_message(received));
+}
+
 TEST(OutboundMessageQueueTest, RejectedBatchRetainsEveryMessage)
 {
     FakeEventFd* event_fd = nullptr;
@@ -228,6 +268,26 @@ TEST(OutboundMessageQueueTest, RejectedBatchRetainsEveryMessage)
     EXPECT_EQ(event_fd->write_count(), 0);
     EXPECT_EQ(calls.enqueue_attempts, 1);
     EXPECT_EQ(calls.dequeue_attempts, 0);
+}
+
+TEST(OutboundMessageQueueTest, NotificationFailureAfterBatchAcceptanceTransfersOwnership)
+{
+    auto queue = make_queue_with_throwing_event_fd(1);
+    OutboundBatch batch;
+    batch.push_back(make_message());
+    batch.push_back(make_message());
+    const std::vector expected{builder_pointer(batch[0]), builder_pointer(batch[1])};
+
+    EXPECT_THROW(queue.enqueue_outbound_messages(batch), NotificationFailureAfterEnqueue);
+
+    for (const auto* expected_builder : expected)
+    {
+        OutboundMessage received;
+        ASSERT_TRUE(queue.try_dequeue_outbound_message(received));
+        EXPECT_EQ(builder_pointer(received), expected_builder);
+    }
+    OutboundMessage received;
+    EXPECT_FALSE(queue.try_dequeue_outbound_message(received));
 }
 
 TEST(OutboundMessageQueueTest, EmptyBatchSucceedsWithoutNotification)
