@@ -51,20 +51,35 @@ private:
     std::deque<OutboundQueueEntry> entries_;
 };
 
+struct RejectingQueueCalls
+{
+    std::size_t enqueue_attempts{};
+    std::size_t dequeue_attempts{};
+};
+
 class RejectingQueue
 {
 public:
-    bool enqueue(OutboundQueueEntry&& entry)
+    explicit RejectingQueue(RejectingQueueCalls& calls) : calls_(calls)
+    {
+    }
+
+    [[nodiscard]] bool enqueue(const OutboundQueueEntry& entry) const
     {
         static_cast<void>(entry);
+        ++calls_.enqueue_attempts;
         return false;
     }
 
-    bool try_dequeue(OutboundQueueEntry& entry)
+    [[nodiscard]] bool try_dequeue(const OutboundQueueEntry& entry) const
     {
         static_cast<void>(entry);
+        ++calls_.dequeue_attempts;
         return false;
     }
+
+private:
+    RejectingQueueCalls& calls_;
 };
 
 class FakeEventFd final : public EventFd
@@ -124,12 +139,12 @@ TestOutboundQueue make_queue(const std::size_t capacity, FakeEventFd*& event_fd)
         WaitableQueue<BoundedQueue>{BoundedQueue{capacity}, std::move(event_fd_storage)}};
 }
 
-RejectingOutboundQueue make_rejecting_queue(FakeEventFd*& event_fd)
+RejectingOutboundQueue make_rejecting_queue(FakeEventFd*& event_fd, RejectingQueueCalls& calls)
 {
     auto event_fd_storage = std::make_unique<FakeEventFd>();
     event_fd              = event_fd_storage.get();
     return RejectingOutboundQueue{
-        WaitableQueue<RejectingQueue>{RejectingQueue{}, std::move(event_fd_storage)}};
+        WaitableQueue<RejectingQueue>{RejectingQueue{calls}, std::move(event_fd_storage)}};
 }
 
 } // namespace
@@ -199,7 +214,8 @@ TEST(OutboundMessageQueueTest, RejectedSingleMessageRetainsOwnership)
 TEST(OutboundMessageQueueTest, RejectedBatchRetainsEveryMessage)
 {
     FakeEventFd* event_fd = nullptr;
-    auto queue            = make_rejecting_queue(event_fd);
+    RejectingQueueCalls calls;
+    auto queue = make_rejecting_queue(event_fd, calls);
     OutboundBatch batch;
     batch.push_back(make_message());
     batch.push_back(make_message());
@@ -210,6 +226,8 @@ TEST(OutboundMessageQueueTest, RejectedBatchRetainsEveryMessage)
     EXPECT_EQ(builder_pointer(batch[0]), expected[0]);
     EXPECT_EQ(builder_pointer(batch[1]), expected[1]);
     EXPECT_EQ(event_fd->write_count(), 0);
+    EXPECT_EQ(calls.enqueue_attempts, 1);
+    EXPECT_EQ(calls.dequeue_attempts, 0);
 }
 
 TEST(OutboundMessageQueueTest, EmptyBatchSucceedsWithoutNotification)
