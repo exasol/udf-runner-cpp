@@ -124,12 +124,12 @@ public:
         return 43;
     }
 
-    std::uint64_t read_notification() override
+    [[noreturn]] std::uint64_t read_notification() override
     {
         throw std::system_error(std::make_error_code(std::errc::io_error));
     }
 
-    void write_notification() override
+    [[noreturn]] void write_notification() override
     {
         throw std::system_error(std::make_error_code(std::errc::io_error));
     }
