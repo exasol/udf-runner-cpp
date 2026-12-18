@@ -17,7 +17,7 @@ class NotificationFailureAfterEnqueue final : public std::system_error
 {
 public:
     explicit NotificationFailureAfterEnqueue(const std::system_error& error)
-        : std::system_error(error.code(), error.what())
+        : std::system_error(error)
     {
     }
 };
